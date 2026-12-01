@@ -1,0 +1,254 @@
+/**
+ * Plain (no "use client") trade-form types and helpers. Kept separate from
+ * trade-form.tsx so Server Components (the new/edit pages) can import and
+ * call `blankTradeForm` / the conversion helpers directly — a "use client"
+ * module's exports become client references when imported from server code,
+ * so plain functions meant to run on the server can't live there.
+ */
+
+import type { TradeMediaKind, FOREX_SESSIONS } from "@/lib/journal/constants";
+
+export type TradeMediaRow = { mediaId: string; kind: TradeMediaKind; caption: string; position: number };
+export type FillRow = { side: "entry" | "exit"; executedAt: string; price: string; quantity: string; fee: string; note: string };
+
+export type TradeFormInitial = {
+  id?: string;
+  accountId: string;
+  phaseId: string;
+  direction: "long" | "short";
+  status: "open" | "closed" | "cancelled";
+  tradeDate: string;
+  openedAt: string;
+  closedAt: string;
+  entryPrice: string;
+  exitPrice: string;
+  stopLoss: string;
+  takeProfit: string;
+  quantity: string;
+  riskBasis: "stop_loss" | "manual";
+  manualRisk: string;
+  balanceAtEntry: string;
+  commission: string;
+  otherCosts: string;
+  pnlSource: "calculated" | "manual" | "manual_net";
+  manualGross: string;
+  timeframe: string;
+  marketBias: string;
+  entryModel: string;
+  strategyIds: string[];
+  planFollowed: "" | "yes" | "no" | "partial";
+  followedRules: boolean | null;
+  emotionBefore: string;
+  emotionDuring: string;
+  emotionAfter: string;
+  executionRating: string;
+  disciplineRating: string;
+  mistakeTagIds: string[];
+  entryReason: string;
+  exitReason: string;
+  notes: string;
+  lesson: string;
+  privateNotes: string;
+  mae: string;
+  mfe: string;
+  media: TradeMediaRow[];
+  fills: FillRow[];
+  session: "auto" | (typeof FOREX_SESSIONS)[number];
+  swap: string;
+  quoteToAccountRate: string;
+  instrumentId: string;
+  contractSize: string;
+  leverage: string;
+  liquidationPrice: string;
+  fees: string;
+  makerFees: string;
+  takerFees: string;
+  entryLiquidity: "maker" | "taker";
+  exitLiquidity: "maker" | "taker";
+  funding: string;
+  settlementToAccountRate: string;
+};
+
+export function blankTradeForm(accountId = ""): TradeFormInitial {
+  return {
+    accountId,
+    phaseId: "",
+    direction: "long",
+    status: "closed",
+    tradeDate: "",
+    openedAt: "",
+    closedAt: "",
+    entryPrice: "",
+    exitPrice: "",
+    stopLoss: "",
+    takeProfit: "",
+    quantity: "",
+    riskBasis: "stop_loss",
+    manualRisk: "",
+    balanceAtEntry: "",
+    commission: "",
+    otherCosts: "",
+    pnlSource: "calculated",
+    manualGross: "",
+    timeframe: "",
+    marketBias: "",
+    entryModel: "",
+    strategyIds: [],
+    planFollowed: "",
+    followedRules: null,
+    emotionBefore: "",
+    emotionDuring: "",
+    emotionAfter: "",
+    executionRating: "",
+    disciplineRating: "",
+    mistakeTagIds: [],
+    entryReason: "",
+    exitReason: "",
+    notes: "",
+    lesson: "",
+    privateNotes: "",
+    mae: "",
+    mfe: "",
+    media: [],
+    fills: [],
+    session: "auto",
+    swap: "",
+    quoteToAccountRate: "",
+    instrumentId: "",
+    contractSize: "",
+    leverage: "",
+    liquidationPrice: "",
+    fees: "",
+    makerFees: "",
+    takerFees: "",
+    entryLiquidity: "taker",
+    exitLiquidity: "taker",
+    funding: "",
+    settlementToAccountRate: "",
+  };
+}
+
+const n2s = (v: number | null | undefined): string => (v === null || v === undefined ? "" : String(v));
+const dt2s = (v: Date | null | undefined): string => (v ? toLocalInput(v) : "");
+
+/** `Date` → the value a `datetime-local` input expects, in the server's local time. */
+function toLocalInput(d: Date): string {
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+/** Builds form state from a persisted trade (server/trades.ts `TradeDetail`). Kept loosely typed to avoid importing server-only schema types here. */
+export function tradeDetailToFormInitial(detail: {
+  trade: Record<string, unknown>;
+  forex: Record<string, unknown> | null;
+  crypto: Record<string, unknown> | null;
+  executions: { side: "entry" | "exit"; executedAt: Date; price: number; quantity: number; fee: number; note: string }[];
+  media: { mediaId: string; kind: string; caption: string; position: number }[];
+  strategyIds: string[];
+  mistakeTagIds: string[];
+}): TradeFormInitial {
+  const t = detail.trade as {
+    id: string;
+    accountId: string;
+    phaseId: string | null;
+    instrumentId: string;
+    direction: "long" | "short";
+    status: "open" | "closed" | "cancelled";
+    tradeDate: string;
+    openedAt: Date;
+    closedAt: Date | null;
+    entryPrice: number;
+    exitPrice: number | null;
+    stopLoss: number | null;
+    takeProfit: number | null;
+    quantity: number;
+    riskBasis: "stop_loss" | "manual";
+    initialRisk: number | null;
+    balanceAtEntry: number | null;
+    commission: number;
+    financing: number;
+    otherCosts: number;
+    pnlSource: "calculated" | "manual" | "manual_net";
+    grossPnl: number | null;
+    netPnl: number | null;
+    session: string | null;
+    timeframe: string;
+    marketBias: string;
+    entryModel: string;
+    planFollowed: "yes" | "no" | "partial" | null;
+    followedRules: boolean | null;
+    emotionBefore: string;
+    emotionDuring: string;
+    emotionAfter: string;
+    executionRating: number | null;
+    disciplineRating: number | null;
+    entryReason: string;
+    exitReason: string;
+    notes: string;
+    lesson: string;
+    privateNotes: string;
+    mae: number | null;
+    mfe: number | null;
+  };
+  const base = blankTradeForm(t.accountId);
+  const forex = detail.forex as { quoteToAccountRate: number | null } | null;
+  const cryptoDetail = detail.crypto as { leverage: number | null; liquidationPrice: number | null; makerFees: number | null; takerFees: number | null; fundingFees: number | null; settlementToAccountRate: number | null; contractSize: number } | null;
+  return {
+    ...base,
+    id: t.id,
+    accountId: t.accountId,
+    phaseId: t.phaseId ?? "",
+    instrumentId: t.instrumentId,
+    direction: t.direction,
+    status: t.status,
+    tradeDate: t.tradeDate,
+    openedAt: dt2s(t.openedAt),
+    closedAt: dt2s(t.closedAt),
+    entryPrice: n2s(t.entryPrice),
+    exitPrice: n2s(t.exitPrice),
+    stopLoss: n2s(t.stopLoss),
+    takeProfit: n2s(t.takeProfit),
+    quantity: n2s(t.quantity),
+    riskBasis: t.riskBasis,
+    manualRisk: t.riskBasis === "manual" ? n2s(t.initialRisk) : "",
+    balanceAtEntry: n2s(t.balanceAtEntry),
+    commission: n2s(t.commission),
+    otherCosts: n2s(t.otherCosts),
+    pnlSource: t.pnlSource,
+    manualGross: t.pnlSource === "manual" ? n2s(t.grossPnl) : t.pnlSource === "manual_net" ? n2s(t.netPnl) : "",
+    timeframe: t.timeframe,
+    marketBias: t.marketBias,
+    entryModel: t.entryModel,
+    strategyIds: detail.strategyIds,
+    planFollowed: t.planFollowed ?? "",
+    followedRules: t.followedRules,
+    emotionBefore: t.emotionBefore,
+    emotionDuring: t.emotionDuring,
+    emotionAfter: t.emotionAfter,
+    executionRating: n2s(t.executionRating),
+    disciplineRating: n2s(t.disciplineRating),
+    mistakeTagIds: detail.mistakeTagIds,
+    entryReason: t.entryReason,
+    exitReason: t.exitReason,
+    notes: t.notes,
+    lesson: t.lesson,
+    privateNotes: t.privateNotes,
+    mae: n2s(t.mae),
+    mfe: n2s(t.mfe),
+    media: detail.media.map((m) => ({ mediaId: m.mediaId, kind: m.kind as TradeMediaRow["kind"], caption: m.caption, position: m.position })),
+    fills: detail.executions.map((e) => ({ side: e.side, executedAt: dt2s(e.executedAt), price: n2s(e.price), quantity: n2s(e.quantity), fee: n2s(e.fee), note: e.note })),
+    session: (t.session as TradeFormInitial["session"]) ?? "auto",
+    swap: n2s(t.financing),
+    quoteToAccountRate: n2s(forex?.quoteToAccountRate),
+    contractSize: cryptoDetail ? n2s(cryptoDetail.contractSize) : "",
+    leverage: n2s(cryptoDetail?.leverage),
+    liquidationPrice: n2s(cryptoDetail?.liquidationPrice),
+    fees: "",
+    makerFees: n2s(cryptoDetail?.makerFees),
+    takerFees: n2s(cryptoDetail?.takerFees),
+    entryLiquidity: "taker",
+    exitLiquidity: "taker",
+    funding: cryptoDetail ? n2s(cryptoDetail.fundingFees) : "",
+    settlementToAccountRate: n2s(cryptoDetail?.settlementToAccountRate),
+  };
+}

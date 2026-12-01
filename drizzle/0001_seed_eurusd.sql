@@ -1,0 +1,2 @@
+-- Seed the one Forex instrument (EURUSD).
+INSERT INTO "tj_instruments" ("asset_class","symbol","display_name","base_asset","quote_currency","market_type","contract_type","settlement_currency","contract_size","tick_size","pip_size","price_precision","quantity_precision","min_quantity","quantity_unit","notes") VALUES ('forex','EURUSD','Euro / US Dollar','EUR','USD','forex','linear','USD',100000,0.00001,0.0001,5,2,0.01,'lots','Standard lot = 100,000 EUR. Change the contract size if your broker differs.') ON CONFLICT DO NOTHING;

@@ -1,0 +1,176 @@
+@import "tailwindcss";
+
+/* ==========================================================================
+   Journal design tokens — the Graphite palette (exact values).
+   Graphite 900 is the foundation; 50 is the brightest foreground.
+   Semantic aliases (paper, ink, rule…) are what components use, so the
+   palette is defined once. No other colours exist in the system.
+   ========================================================================== */
+
+@theme inline {
+  --font-sans: var(--font-grotesk), ui-sans-serif, system-ui, sans-serif;
+  --font-serif: var(--font-grotesk), ui-sans-serif, system-ui, sans-serif;
+  --font-mono: var(--font-plex-mono), ui-monospace, SFMono-Regular, monospace;
+
+  --color-graphite-50: #f8f7f4;
+  --color-graphite-100: #ecebe8;
+  --color-graphite-200: #d9d7d4;
+  --color-graphite-300: #bfbdbb;
+  --color-graphite-400: #a3a19f;
+  --color-graphite-500: #878683;
+  --color-graphite-600: #6d6c69;
+  --color-graphite-700: #535250;
+  --color-graphite-800: #3b3a38;
+  --color-graphite-900: #1f1e1c;
+
+  --color-paper: var(--paper);
+  --color-paper-2: var(--paper-2);
+  --color-ink: var(--ink);
+  --color-ink-2: var(--ink-2);
+  --color-muted: var(--muted);
+  --color-rule: var(--rule);
+  --color-rule-soft: var(--rule-soft);
+  --color-accent: var(--accent);
+  --color-highlight: var(--highlight);
+  --color-danger: var(--danger);
+  --color-success: var(--success);
+}
+
+@theme {
+  --breakpoint-xs: 30rem;
+  --breakpoint-3xl: 112rem;
+  --tracking-label: 0.09em;
+}
+
+:root {
+  --paper: #1f1e1c; /* 900 */
+  --paper-2: #3b3a38; /* 800 */
+  --ink: #f8f7f4; /* 50 */
+  --ink-2: #d9d7d4; /* 200 */
+  --muted: #a3a19f; /* 400 */
+  --rule: #6d6c69; /* 600 */
+  --rule-soft: #535250; /* 700 */
+  --accent: #ecebe8; /* 100 */
+  --highlight: #535250; /* 700 */
+  /* Profit/loss are told apart by sign, label and weight — not by hue. */
+  --success: #f8f7f4; /* 50 */
+  --danger: #bfbdbb; /* 300 */
+  --gutter: clamp(1rem, 3.2vw, 2.75rem);
+  --measure: 40rem;
+  color-scheme: dark;
+}
+
+@layer base {
+  * {
+    border-color: var(--rule-soft);
+  }
+  html {
+    -webkit-text-size-adjust: 100%;
+    text-rendering: optimizeLegibility;
+  }
+  body {
+    background: var(--paper);
+    color: var(--ink);
+    font-family: var(--font-sans);
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+  ::selection {
+    background: var(--ink);
+    color: var(--paper);
+  }
+  :focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 3px;
+  }
+  a {
+    color: inherit;
+    text-decoration: none;
+  }
+}
+
+/* ---------- Utilities (carried over from BreezeSK; restyled for Graphite) ---------- */
+@utility container-page {
+  width: 100%;
+  max-width: 96rem;
+  margin-inline: auto;
+  padding-inline: var(--gutter);
+}
+
+@utility label {
+  font-family: var(--font-sans);
+  font-size: 0.6875rem;
+  line-height: 1.2;
+  font-weight: 600;
+  letter-spacing: var(--tracking-label);
+  text-transform: uppercase;
+}
+
+@utility meta {
+  font-family: var(--font-mono);
+  font-size: 0.6875rem;
+  line-height: 1.4;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+@utility headline {
+  font-family: var(--font-sans);
+  font-optical-sizing: auto;
+  font-weight: 600;
+  letter-spacing: -0.03em;
+  line-height: 1.04;
+  text-wrap: balance;
+  /* A single word wider than a phone ("#cryptocurrencies" at 48px) breaks instead of scrolling the page sideways. */
+  overflow-wrap: break-word;
+}
+
+/* Titles set at text sizes (ranked lists, FAQ questions): regular serif, or semibold sans. */
+@utility voice-title {
+  font-family: var(--font-sans);
+  font-weight: 600;
+  letter-spacing: -0.02em;
+}
+
+/* Italic for display text (quotes, essay titles) in the serif style; upright in sans. */
+@utility voice-italic {
+  font-style: normal;
+}
+
+@utility rule-top {
+  border-top: 1px solid var(--rule);
+}
+
+@utility rule-bottom {
+  border-bottom: 1px solid var(--rule);
+}
+
+@utility link-underline {
+  background-image: linear-gradient(currentColor, currentColor);
+  background-size: 0% 1px;
+  background-position: 0 100%;
+  background-repeat: no-repeat;
+  transition: background-size 0.35s cubic-bezier(0.2, 0.7, 0.1, 1);
+  &:hover {
+    background-size: 100% 1px;
+  }
+}
+
+@utility tabular {
+  font-variant-numeric: tabular-nums;
+}
+
+@layer components {
+/* Three-column editorial grid with hairline column rules (2 columns on tablets, 1 on phones). */
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
