@@ -152,4 +152,47 @@ describe.skipIf(!TEST_URL)("import commit and rollback (Postgres)", () => {
     const [batch] = await dbmod.db().select().from(dbmod.schema.tjImportBatches).where(eq(dbmod.schema.tjImportBatches.id, batchId as string));
     expect(batch.rolledBackAt).not.toBeNull();
   });
+
+  it("matches broker spellings to configured pairs, sets the session, and reports unknown symbols instead of creating them", async () => {
+    const base = {
+      row: 1,
+      direction: "long" as const,
+      quantity: 0.5,
+      openedAt: new Date("2026-03-23T14:00:00Z"),
+      closedAt: new Date("2026-03-23T15:00:00Z"),
+      entryPrice: 1.08,
+      exitPrice: 1.081,
+      stopLoss: null,
+      takeProfit: null,
+      commission: 0,
+      financing: 0,
+      otherCosts: null,
+      profit: null,
+    };
+    const res = await importServer.commitImportBatch({
+      assetClass: "forex",
+      accountId,
+      phaseId: null,
+      format: "mt4_forex",
+      filename: "mixed.csv",
+      rows: [
+        { ...base, row: 1, externalId: "S1", symbol: "EURUSD.raw" },
+        { ...base, row: 2, externalId: "S2", symbol: "XAUUSD", entryPrice: 2300, exitPrice: 2310 },
+      ],
+      mappingErrors: [],
+      skippedCount: 0,
+    });
+    expect(res.created).toBe(1);
+    expect(res.errors).toBe(1);
+    expect(res.errorDetail[0]).toMatchObject({ row: 2 });
+    expect(res.errorDetail[0].message).toMatch(/XAUUSD.*not one of your active Forex pairs/);
+
+    const { eq } = await import("drizzle-orm");
+    const created = await dbmod.db().select().from(dbmod.schema.tjTrades).where(eq(dbmod.schema.tjTrades.importBatchId, res.batchId));
+    expect(created).toHaveLength(1);
+    expect(created[0].instrumentId).toBe(instrumentId);
+    expect(created[0].session).toBe("overlap"); // 14:00 UTC: London and New York both open
+    expect(created[0].grossPnl).toBeCloseTo(50, 6); // 0.0010 × 0.5 × 100,000 USD
+    await importServer.rollbackImportBatch(res.batchId);
+  });
 });

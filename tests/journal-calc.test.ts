@@ -3,7 +3,7 @@ import { grossFromNet } from "@/lib/journal/calc/common";
 import { calculateCrypto, type CryptoSpec, settlementPnl } from "@/lib/journal/calc/crypto";
 import { economics } from "@/lib/journal/calc/economics";
 import { summarizeFills } from "@/lib/journal/calc/fills";
-import { calculateForex, EURUSD_SPEC, pipValueQuote, pips } from "@/lib/journal/calc/forex";
+import { calculateForex, defaultPipSize, EURUSD_SPEC, forexSpecFromInstrument, needsQuoteRate, pipValueQuote, pips, type ForexSpec } from "@/lib/journal/calc/forex";
 import { convertTotals, findRate } from "@/lib/journal/calc/fx";
 import { balanceDrawdown, daily, equityCurve, rDistribution, summarize, type TradeFact } from "@/lib/journal/calc/metrics";
 import { evaluatePhase, parseRules } from "@/lib/journal/calc/rules";
@@ -73,6 +73,87 @@ describe("EURUSD calculations", () => {
     expect(r.initialRisk).toBeNull();
     expect(r.realizedR).toBeNull();
     expect(r.issues.map((i) => i.field)).toContain("stopLoss");
+  });
+});
+
+describe("Forex pairs other than EURUSD (hand-worked)", () => {
+  const GBPUSD: ForexSpec = { baseCurrency: "GBP", quoteCurrency: "USD", contractSize: 100_000, pipSize: 0.0001 };
+  const USDJPY: ForexSpec = { baseCurrency: "USD", quoteCurrency: "JPY", contractSize: 100_000, pipSize: 0.01 };
+  const EURGBP: ForexSpec = { baseCurrency: "EUR", quoteCurrency: "GBP", contractSize: 100_000, pipSize: 0.0001 };
+
+  it("GBPUSD on a USD account: quote = account, no conversion", () => {
+    // Long 0.5 lots 1.2650 → 1.2700, stop 1.2620, target 1.2750.
+    const r = calculateForex({ direction: "long", entry: 1.265, exit: 1.27, stop: 1.262, target: 1.275, lots: 0.5, accountCurrency: "USD", balanceAtEntry: 50_000, commission: 3.5 }, GBPUSD);
+    expect(r.pips).toBe(50); // 0.0050 ÷ 0.0001
+    expect(r.gross).toBe(250); // 0.0050 × 0.5 × 100,000 USD
+    expect(r.pipValue).toBe(5); // 0.5 × 100,000 × 0.0001 USD
+    expect(r.net).toBe(246.5); // 250 − 3.50 commission
+    expect(r.initialRisk).toBe(150); // 0.0030 × 50,000 USD at the stop
+    expect(r.riskPct).toBe(0.3); // 150 ÷ 50,000
+    expect(r.realizedR).toBe(1.6433); // 246.5 ÷ 150
+    expect(r.plannedRR).toBe(3.33); // 0.0100 ÷ 0.0030
+    expect(r.conversion).toBeNull();
+    expect(r.issues).toEqual([]);
+  });
+
+  it("USDJPY on a USD account: account = base, so JPY ÷ the trade's own price (exit for P&L, stop for risk)", () => {
+    // Short 1 lot 155.00 → 154.50, stop 155.40.
+    const r = calculateForex({ direction: "short", entry: 155, exit: 154.5, stop: 155.4, target: 154, lots: 1, accountCurrency: "USD" }, USDJPY);
+    expect(r.pips).toBe(50); // 0.50 ÷ 0.01
+    // 0.50 × 100,000 = 50,000 JPY ÷ 154.50 = 323.62459547 USD
+    expect(r.gross).toBeCloseTo(323.62459547, 6);
+    // Pip value: 1 × 100,000 × 0.01 = 1,000 JPY ÷ 154.50 = 6.47249191 USD
+    expect(r.pipValue).toBeCloseTo(6.47249191, 6);
+    // Risk at the stop: 0.40 × 100,000 = 40,000 JPY ÷ 155.40 = 257.40025740 USD
+    expect(r.initialRisk).toBeCloseTo(257.4002574, 6);
+    expect(r.realizedR).toBeCloseTo(323.62459547 / 257.4002574, 3);
+    expect(r.plannedRR).toBe(2.5); // 1.00 ÷ 0.40
+    expect(r.conversion).toMatchObject({ from: "JPY", to: "USD" });
+    expect(r.conversion?.rate).toBeCloseTo(1 / 154.5, 10);
+    expect(r.issues).toEqual([]);
+  });
+
+  it("USDJPY: a losing long values the loss at the exit price", () => {
+    const r = calculateForex({ direction: "long", entry: 150, exit: 149.25, lots: 0.1, accountCurrency: "USD" }, USDJPY);
+    expect(r.pips).toBe(-75);
+    expect(r.gross).toBeCloseTo(-7500 / 149.25, 6); // −0.75 × 10,000 JPY ÷ 149.25
+  });
+
+  it("EURGBP on a USD account needs a manual GBP→USD rate: empty figures and an issue without one", () => {
+    const input = { direction: "long" as const, entry: 0.85, exit: 0.855, stop: 0.847, target: 0.86, lots: 1, accountCurrency: "USD" };
+    const missing = calculateForex(input, EURGBP);
+    expect(missing.pips).toBe(50); // pips need no currency
+    expect(missing.gross).toBeNull();
+    expect(missing.net).toBeNull();
+    expect(missing.pipValue).toBeNull();
+    expect(missing.initialRisk).toBeNull();
+    expect(missing.realizedR).toBeNull();
+    expect(missing.issues).toEqual([{ field: "quoteToAccountRate", message: "A GBP→USD rate is needed, or enter the broker's P&L." }]);
+
+    const withRate = calculateForex({ ...input, quoteToAccountRate: 1.27 }, EURGBP);
+    expect(withRate.gross).toBe(635); // 500 GBP × 1.27
+    expect(withRate.pipValue).toBe(12.7); // 10 GBP × 1.27
+    expect(withRate.initialRisk).toBe(381); // 0.0030 × 100,000 = 300 GBP × 1.27
+    expect(withRate.realizedR).toBe(1.6667); // 635 ÷ 381
+    expect(withRate.conversion).toMatchObject({ from: "GBP", to: "USD", rate: 1.27 });
+    expect(withRate.issues).toEqual([]);
+  });
+
+  it("EURUSD on a EUR account is unchanged: P&L ÷ exit, risk ÷ stop", () => {
+    const r = calculateForex({ direction: "long", entry: 1.085, exit: 1.0875, stop: 1.083, lots: 1, accountCurrency: "EUR" });
+    expect(r.gross).toBeCloseTo(229.88505747, 6); // 250 USD ÷ 1.0875
+    expect(r.initialRisk).toBeCloseTo(184.67220683, 6); // 200 USD ÷ 1.0830
+    expect(r.pipValue).toBeCloseTo(9.1954023, 6); // 10 USD ÷ 1.0875
+  });
+
+  it("derives specs and conversion needs from an instrument row", () => {
+    expect(defaultPipSize("JPY")).toBe(0.01);
+    expect(defaultPipSize("usd")).toBe(0.0001);
+    expect(forexSpecFromInstrument({ baseAsset: "usd", quoteCurrency: "jpy", contractSize: 100_000, pipSize: null })).toEqual(USDJPY);
+    expect(needsQuoteRate(USDJPY, "USD")).toBe(false);
+    expect(needsQuoteRate(USDJPY, "JPY")).toBe(false);
+    expect(needsQuoteRate(EURGBP, "USD")).toBe(true);
+    expect(needsQuoteRate(EURUSD_SPEC, "eur")).toBe(false);
   });
 });
 

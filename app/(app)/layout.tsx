@@ -1,15 +1,20 @@
-import { Suspense } from "react";
+import { AppShell } from "@/components/shell/app-shell";
+import { FocusModeProvider } from "@/components/ui/focus-mode";
+import { ToastProvider } from "@/components/ui/toast";
 
 /**
- * Owner application shell (placeholder — replaced by the Graphite app shell).
- * Every page still authorises itself with requireOwnerPage().
+ * Owner application shell: sidebar/mobile nav, command palette, focus mode
+ * and toasts, around every `/(app)` page. This layout itself reads no
+ * request data (no cookies/headers), so it stays static; each page still
+ * authorises itself with `requireOwnerPage()` inside its own `<Suspense>`
+ * boundary, per docs/AGENT-RULES.md.
  */
 export default function AppLayout({ children }: { children: React.ReactNode }) {
   return (
-    <div className="min-h-dvh">
-      <main className="mx-auto max-w-7xl px-[var(--gutter)] py-8">
-        <Suspense>{children}</Suspense>
-      </main>
-    </div>
+    <FocusModeProvider>
+      <ToastProvider>
+        <AppShell>{children}</AppShell>
+      </ToastProvider>
+    </FocusModeProvider>
   );
 }

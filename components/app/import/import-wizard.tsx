@@ -23,7 +23,7 @@ export function ImportWizard({ accounts, phases }: { accounts: AccountOption[]; 
   const [assetClass, setAssetClass] = useState<AssetClass>("forex");
   const [accountId, setAccountId] = useState("");
   const [phaseId, setPhaseId] = useState("");
-  const [presetId, setPresetId] = useState<ImportPresetId>("mt4_eurusd");
+  const [presetId, setPresetId] = useState<ImportPresetId>("mt4_forex");
   const [mapping, setMapping] = useState<Partial<Record<TargetField, string>>>({});
   const [dateFormat, setDateFormat] = useState<DateFormat>("ymd");
   const [timeZone, setTimeZone] = useState("UTC");
@@ -176,15 +176,15 @@ export function ImportWizard({ accounts, phases }: { accounts: AccountOption[]; 
                   const v = e.target.value as AssetClass;
                   setAssetClass(v);
                   setAccountId("");
-                  if (v === "crypto" && presetId === "mt4_eurusd") changePreset("generic_crypto");
-                  if (v === "forex" && presetId === "generic_crypto") changePreset("mt4_eurusd");
+                  if (v === "crypto" && presetId === "mt4_forex") changePreset("generic_crypto");
+                  if (v === "forex" && presetId === "generic_crypto") changePreset("mt4_forex");
                 }}
               >
                 <option value="forex">{ASSET_CLASS_LABELS.forex}</option>
                 <option value="crypto">{ASSET_CLASS_LABELS.crypto}</option>
               </Select>
             </Field>
-            <Field label="Format preset">
+            <Field label="Format preset" hint={IMPORT_PRESETS.find((p) => p.id === presetId)?.description}>
               <Select value={presetId} onChange={(e) => changePreset(e.target.value as ImportPresetId)}>
                 {IMPORT_PRESETS.map((p) => (
                   <option key={p.id} value={p.id}>
@@ -290,6 +290,7 @@ export function ImportWizard({ accounts, phases }: { accounts: AccountOption[]; 
               <thead className="sticky top-0 bg-paper-2">
                 <tr>
                   <th className="px-2 py-1.5">Row</th>
+                  <th className="px-2 py-1.5">Symbol</th>
                   <th className="px-2 py-1.5">Direction</th>
                   <th className="px-2 py-1.5">Qty</th>
                   <th className="px-2 py-1.5">Entry</th>
@@ -302,6 +303,7 @@ export function ImportWizard({ accounts, phases }: { accounts: AccountOption[]; 
                 {preview.parsed.map((p) => (
                   <tr key={p.row} className="border-t border-rule-soft">
                     <td className="px-2 py-1.5 font-mono">{p.row}</td>
+                    <td className="px-2 py-1.5 font-mono">{p.symbol ?? "—"}</td>
                     <td className="px-2 py-1.5">{p.direction}</td>
                     <td className="px-2 py-1.5 font-mono">{p.quantity}</td>
                     <td className="px-2 py-1.5 font-mono">{p.entryPrice}</td>
@@ -325,6 +327,9 @@ export function ImportWizard({ accounts, phases }: { accounts: AccountOption[]; 
           ) : null}
           {preview.skipped.length ? (
             <div className="border border-rule-soft p-3 text-xs text-muted">
+              <p className="mb-1 font-medium text-ink">
+                Skipped, not imported ({preview.skipped.length}){preview.skipped.length > 20 ? " — first 20 shown" : ""}
+              </p>
               {preview.skipped.slice(0, 20).map((s, i) => (
                 <p key={i}>
                   Row {s.row}: {s.reason}

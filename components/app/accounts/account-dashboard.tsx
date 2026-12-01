@@ -11,7 +11,6 @@ import {
   passPhaseAction,
   recordSnapshotAction,
   updateAccountStatusAction,
-  updateAccountVisibilityAction,
   updatePhaseRulesAction,
 } from "@/lib/journal/actions/accounts";
 import { AccountGoals } from "@/components/journal/AccountGoals";
@@ -26,10 +25,7 @@ import {
   PHASE_KINDS,
   TRANSACTION_KIND_LABELS,
   TRANSACTION_KINDS,
-  VISIBILITIES,
-  VISIBILITY_LABELS,
   type AccountStatus,
-  type Visibility,
   type ChallengeType,
   type TransactionKind,
 } from "@/lib/journal/constants";
@@ -69,19 +65,12 @@ function money(n: number) {
 
 export type RuleTemplateOption = { id: string; name: string; firmId: string | null; assetClass: "forex" | "crypto" | null; rules: PhaseRules };
 
-const VISIBILITY_HINT: Record<Visibility, string> = {
-  private: "Only you see this account.",
-  public: "Shown on the public journal with its goals, balance and published trades.",
-  partial: "Shown publicly with only the figures you pick under Edit account.",
-};
-
 export function AccountDashboard({ detail, templates, preparedAt }: { detail: AccountDetail; templates: RuleTemplateOption[]; preparedAt: string }) {
   const router = useRouter();
   const toast = useToast();
   const { account, phases, currentPhase, currentPhaseEvaluation, accountSummary, snapshots, trades, economics, tradeCount } = detail;
   const [, startTransition] = useTransition();
   const [statusBusy, setStatusBusy] = useState(false);
-  const [visibilityBusy, setVisibilityBusy] = useState(false);
   const [passing, setPassing] = useState(false);
   const [failing, setFailing] = useState(false);
   const [addingPhase, setAddingPhase] = useState(false);
@@ -100,21 +89,6 @@ export function AccountDashboard({ detail, templates, preparedAt }: { detail: Ac
         toast.show(res.error, "error");
         return;
       }
-      router.refresh();
-    });
-  }
-
-  function changeVisibility(visibility: Visibility) {
-    if (visibility === account.visibility) return;
-    setVisibilityBusy(true);
-    startTransition(async () => {
-      const res = await updateAccountVisibilityAction(account.id, visibility);
-      setVisibilityBusy(false);
-      if (!res.ok) {
-        toast.show(res.error, "error");
-        return;
-      }
-      toast.show(visibility === "private" ? "Account is private" : `Account is ${VISIBILITY_LABELS[visibility].toLowerCase()}`, "success");
       router.refresh();
     });
   }
@@ -152,33 +126,9 @@ export function AccountDashboard({ detail, templates, preparedAt }: { detail: Ac
               {account.startingBalance.toFixed(2)} {account.currency} starting balance
             </span>
           </div>
-          <p className="mt-2 text-[0.8125rem] text-muted">
-            {VISIBILITY_HINT[account.visibility]}{" "}
-            {account.visibility !== "private" ? (
-              <Link href={`/journal/accounts/${account.slug}`} target="_blank" className="text-ink underline underline-offset-4">
-                View public page ↗
-              </Link>
-            ) : null}
-          </p>
+          <p className="mt-2 text-[0.8125rem] text-muted">Private — only you can see this account.</p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          <div role="radiogroup" aria-label="Who can see this account" className="flex border border-ink">
-            {VISIBILITIES.map((v) => (
-              <button
-                key={v}
-                type="button"
-                role="radio"
-                aria-checked={account.visibility === v}
-                disabled={visibilityBusy}
-                onClick={() => changeVisibility(v)}
-                className={`h-10 px-3 text-sm transition-colors disabled:opacity-60 ${
-                  account.visibility === v ? "bg-ink text-paper" : "bg-paper text-ink hover:bg-paper-2"
-                }`}
-              >
-                {VISIBILITY_LABELS[v]}
-              </button>
-            ))}
-          </div>
           <Select
             aria-label="Account status"
             value={account.status}

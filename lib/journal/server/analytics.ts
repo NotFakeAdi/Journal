@@ -2,8 +2,8 @@ import "server-only";
 import { and, desc, eq, inArray } from "drizzle-orm";
 import { db, schema } from "@/db";
 import type { AssetClass, Direction, TransactionKind } from "../constants";
-import { byCurrency, groupBy, holdBucket, isEligible, rDistribution, summarize, type GroupRow, type Summary, type TradeFact } from "../calc/metrics";
-import { WEEKDAY_LABELS, monthStart, weekStart, zonedParts } from "../calc/time";
+import { byCurrency, groupBy, holdBucket, isEligible, rDistribution, sortByClose, summarize, type GroupRow, type Summary, type TradeFact } from "../calc/metrics";
+import { WEEKDAY_LABELS, addDays, monthStart, weekStart, zonedParts } from "../calc/time";
 import { economics, type Economics } from "../calc/economics";
 import { convertTotals } from "../calc/fx";
 import { loadJournalSettings } from "./common";
@@ -25,22 +25,53 @@ export type AnalyticsFilter = {
   phaseId?: string;
   direction?: Direction;
   strategyId?: string;
+  setupId?: string;
+  session?: string;
+  timeframe?: string;
   /** Crypto only. */
   instrumentId?: string;
+  /** Ignore from/to and take the N most-recently-closed eligible trades instead (e.g. "last 100 trades"). */
+  lastN?: number;
 };
 
-function toFactFilter(assetClass: AssetClass, f: AnalyticsFilter): FactFilter {
+/** An asset class, or every division combined (money is still never mixed across currencies). */
+export type AnalyticsScope = AssetClass | "all";
+
+function toFactFilter(assetClass: AnalyticsScope, f: AnalyticsFilter): FactFilter {
   return {
-    assetClass,
-    from: f.from,
-    to: f.to,
+    assetClass: assetClass === "all" ? undefined : assetClass,
+    from: f.lastN ? undefined : f.from,
+    to: f.lastN ? undefined : f.to,
     accountIds: f.accountId ? [f.accountId] : undefined,
     firmId: f.firmId,
     phaseId: f.phaseId,
     direction: f.direction,
     strategyId: f.strategyId,
+    setupId: f.setupId,
+    session: f.session,
+    timeframe: f.timeframe,
     instrumentId: f.instrumentId,
   };
+}
+
+export const PERIOD_PRESETS = ["30", "90", "180", "365", "all", "custom"] as const;
+export type PeriodPreset = (typeof PERIOD_PRESETS)[number];
+
+/** Resolves a period preset to a from/to date range (inclusive) in the journal's own time zone. "all" and "custom" return no bounds here — "custom" expects the caller's own from/to. */
+export async function resolvePeriodPreset(preset: string, customFrom?: string, customTo?: string): Promise<{ from?: string; to?: string }> {
+  if (preset === "custom") return { from: customFrom, to: customTo };
+  const days = Number(preset);
+  if (!Number.isFinite(days) || days <= 0) return {};
+  const settings = await loadJournalSettings();
+  const to = zonedParts(new Date(), settings.timeZone).dateKey;
+  const from = addDays(to, -(days - 1));
+  return { from, to };
+}
+
+/** How many eligible (closed, net P&L) trades match a filter, ignoring its date range — for enabling "last 100 trades". */
+export async function countEligibleTrades(assetClass: AnalyticsScope, filter: Omit<AnalyticsFilter, "lastN" | "from" | "to"> = {}): Promise<number> {
+  const facts = await loadTradeFacts(toFactFilter(assetClass, filter));
+  return facts.filter(isEligible).length;
 }
 
 function perCurrency<T>(facts: TradeFact[], fn: (list: TradeFact[]) => T): { currency: string; result: T }[] {
@@ -71,14 +102,18 @@ export type CurrencyBlock = {
   pips: { total: number; average: number | null } | null;
   byInstrument: GroupRow[] | null;
   byHoldBucket: GroupRow[] | null;
+  /** Only populated for the combined ("all") scope, split back out by division. */
+  byAssetClass: GroupRow[] | null;
   fees: number | null;
   funding: number | null;
 };
 
 export type AnalyticsReport = {
-  assetClass: AssetClass;
+  assetClass: AnalyticsScope;
   from: string | null;
   to: string | null;
+  /** True when this report used the N most-recently-closed trades instead of a date range. */
+  lastN: number | null;
   tradesConsidered: number;
   currencies: CurrencyBlock[];
   planFollowed: { yes: number; no: number; partial: number; unknown: number };
@@ -93,6 +128,17 @@ export type AnalyticsReport = {
   ruleAdherence: number | null;
   ruleTrades: number;
   ruleFollowed: number;
+  /** Execution/discipline self-ratings (1–5, as entered), averaged over eligible trades that recorded one. */
+  ratings: {
+    avgExecution: number | null;
+    executionTrades: number;
+    avgDiscipline: number | null;
+    disciplineTrades: number;
+  };
+  /** How often each mistake tag appears on an eligible trade, most frequent first. Currency-free. */
+  mistakeFrequency: { key: string; count: number }[];
+  /** Cumulative R in closing order — currency-free, so comparable across Forex and Crypto. */
+  rEquityCurve: { at: string; tradeId: string; r: number; cumulative: number }[];
 };
 
 function rollup<T extends { date: string; net: number; trades: number; r: number | null }>(rows: T[], keyFn: (dateKey: string) => string): { period: string; net: number; trades: number; r: number | null }[] {
@@ -133,7 +179,7 @@ function pnlBuckets(facts: TradeFact[]): { key: string; count: number }[] {
   return buckets.map((b) => ({ key: b.key, count: b.count }));
 }
 
-function currencyBlock(assetClass: AssetClass, currency: string, list: JournalTradeFact[], timeZone: string): CurrencyBlock {
+function currencyBlock(assetClass: AnalyticsScope, currency: string, list: JournalTradeFact[], timeZone: string): CurrencyBlock {
   const summary = summarize(list);
   let cumulative = 0;
   const sorted = [...list]
@@ -198,6 +244,7 @@ function currencyBlock(assetClass: AssetClass, currency: string, list: JournalTr
       : null;
   const byInstrument = assetClass === "crypto" ? groupBy(list, (t) => t.instrument) : null;
   const byHoldBucket = assetClass === "crypto" ? groupBy(list, (t) => holdBucket(t)) : null;
+  const byAssetClass = assetClass === "all" ? groupBy(list, (t) => (t as JournalTradeFact).assetClass) : null;
   const fees = assetClass === "crypto" ? summary.commission : null;
   const funding = assetClass === "crypto" ? summary.financing : null;
 
@@ -225,15 +272,39 @@ function currencyBlock(assetClass: AssetClass, currency: string, list: JournalTr
     pips,
     byInstrument,
     byHoldBucket,
+    byAssetClass,
     fees,
     funding,
   };
 }
 
-export async function loadAnalytics(assetClass: AssetClass, filter: AnalyticsFilter = {}): Promise<AnalyticsReport> {
+export async function loadAnalytics(assetClass: AnalyticsScope, filter: AnalyticsFilter = {}): Promise<AnalyticsReport> {
   const settings = await loadJournalSettings();
-  const facts = await loadTradeFacts(toFactFilter(assetClass, filter));
+  const loaded = await loadTradeFacts(toFactFilter(assetClass, filter));
+  const facts = filter.lastN ? sortByClose(loaded.filter(isEligible)).slice(-filter.lastN) : loaded;
   const eligible = facts.filter(isEligible);
+
+  const ratingOf = (key: "executionRating" | "disciplineRating") => {
+    const vals = eligible.flatMap((t) => {
+      const v = (t as JournalTradeFact)[key];
+      return typeof v === "number" ? [v] : [];
+    });
+    return { avg: vals.length ? Math.round((vals.reduce((s, x) => s + x, 0) / vals.length) * 100) / 100 : null, trades: vals.length };
+  };
+  const execution = ratingOf("executionRating");
+  const discipline = ratingOf("disciplineRating");
+
+  const mistakeCounts = new Map<string, number>();
+  for (const t of eligible) {
+    for (const m of (t as JournalTradeFact).mistakes ?? []) mistakeCounts.set(m, (mistakeCounts.get(m) ?? 0) + 1);
+  }
+  const mistakeFrequency = [...mistakeCounts.entries()].map(([key, count]) => ({ key, count })).sort((a, b) => b.count - a.count);
+
+  let rCumulative = 0;
+  const rEquityCurve = sortByClose(eligible.filter((t) => typeof t.r === "number")).map((t) => {
+    rCumulative = Math.round((rCumulative + (t.r as number)) * 100) / 100;
+    return { at: (t.closedAt ?? t.openedAt).toISOString(), tradeId: t.id, r: Math.round((t.r as number) * 100) / 100, cumulative: rCumulative };
+  });
 
   const planFollowed = { yes: 0, no: 0, partial: 0, unknown: 0 };
   for (const t of eligible) {
@@ -254,8 +325,9 @@ export async function loadAnalytics(assetClass: AssetClass, filter: AnalyticsFil
 
   return {
     assetClass,
-    from: filter.from ?? null,
-    to: filter.to ?? null,
+    from: filter.lastN ? null : filter.from ?? null,
+    to: filter.lastN ? null : filter.to ?? null,
+    lastN: filter.lastN ?? null,
     tradesConsidered: eligible.length,
     currencies: perCurrency(facts, (list) => currencyBlock(assetClass, list[0]?.currency ?? "", list as JournalTradeFact[], settings.timeZone)).map((x) => x.result),
     planFollowed,
@@ -270,6 +342,9 @@ export async function loadAnalytics(assetClass: AssetClass, filter: AnalyticsFil
     ruleAdherence: ruleTrades.length ? Math.round((ruleFollowed.length / ruleTrades.length) * 1000) / 10 : null,
     ruleTrades: ruleTrades.length,
     ruleFollowed: ruleFollowed.length,
+    ratings: { avgExecution: execution.avg, executionTrades: execution.trades, avgDiscipline: discipline.avg, disciplineTrades: discipline.trades },
+    mistakeFrequency,
+    rEquityCurve,
   };
 }
 
@@ -280,6 +355,12 @@ export type DivisionDashboard = {
   summary: { currency: string; value: Summary }[];
   equityCurve: { currency: string; points: { at: string; tradeId: string; net: number; cumulative: number }[] }[];
   thisMonthByDay: { currency: string; days: { date: string; net: number; trades: number; wins: number; losses: number; breakevens: number; r: number | null }[] }[];
+  /** Today, at a glance: R and net P&L per currency, trade count, win rate. */
+  today: { currency: string; summary: Summary }[];
+  todayR: { total: number | null; trades: number };
+  /** This trading week (Mon–Sun) so far. */
+  thisWeek: { currency: string; summary: Summary }[];
+  thisWeekR: { total: number | null; trades: number };
   recentTrades: JournalTradeFact[];
   activeAccounts: { id: string; nickname: string; firmName: string | null; status: string; currency: string; currentPhase: string | null }[];
 };
@@ -287,9 +368,18 @@ export type DivisionDashboard = {
 export async function loadDivisionDashboard(assetClass: AssetClass): Promise<DivisionDashboard> {
   const settings = await loadJournalSettings();
   const facts = await loadTradeFacts({ assetClass });
-  const monthStartKey = monthStart(zonedParts(new Date(), settings.timeZone).dateKey);
+  const todayKey = zonedParts(new Date(), settings.timeZone).dateKey;
+  const monthStartKey = monthStart(todayKey);
+  const weekStartKey = weekStart(todayKey);
 
   const blocks = perCurrency(facts, (list) => currencyBlock(assetClass, list[0]?.currency ?? "", list as JournalTradeFact[], settings.timeZone));
+
+  const todayFacts = facts.filter((t) => isEligible(t) && t.tradeDate === todayKey);
+  const weekFacts = facts.filter((t) => isEligible(t) && t.tradeDate >= weekStartKey && t.tradeDate <= todayKey);
+  const rOf = (list: JournalTradeFact[]) => {
+    const rs = list.flatMap((t) => (typeof t.r === "number" ? [t.r] : []));
+    return { total: rs.length ? Math.round(rs.reduce((s, x) => s + x, 0) * 100) / 100 : null, trades: list.length };
+  };
 
   const recentTrades = [...facts].filter((t) => t.status !== "cancelled").slice(-10).reverse();
 
@@ -325,6 +415,10 @@ export async function loadDivisionDashboard(assetClass: AssetClass): Promise<Div
     summary: blocks.map((b) => ({ currency: b.currency, value: b.result.summary })),
     equityCurve: blocks.map((b) => ({ currency: b.currency, points: b.result.equityCurve })),
     thisMonthByDay: blocks.map((b) => ({ currency: b.currency, days: b.result.daily.filter((d) => d.date >= monthStartKey) })),
+    today: perCurrency(todayFacts, summarize).map((x) => ({ currency: x.currency, summary: x.result })),
+    todayR: rOf(todayFacts),
+    thisWeek: perCurrency(weekFacts, summarize).map((x) => ({ currency: x.currency, summary: x.result })),
+    thisWeekR: rOf(weekFacts),
     recentTrades,
     activeAccounts: accountRows.map((a) => ({
       id: a.id,
@@ -400,6 +494,46 @@ export async function loadJournalOverview(): Promise<JournalOverview> {
   };
 }
 
+/* ------------------------------- Comparison -------------------------------- */
+
+/** Display names for a trade-comparison page, resolved in bulk so the compare page never joins tables itself. */
+export async function loadCompareNames(ids: { instrumentIds: string[]; accountIds: string[]; strategyIds: string[]; tagIds: string[]; phaseIds: string[] }) {
+  const [instruments, accounts, strategies, tags, phases] = await Promise.all([
+    ids.instrumentIds.length ? db().select({ id: schema.tjInstruments.id, symbol: schema.tjInstruments.symbol }).from(schema.tjInstruments).where(inArray(schema.tjInstruments.id, ids.instrumentIds)) : [],
+    ids.accountIds.length
+      ? db()
+          .select({ id: schema.tjAccounts.id, nickname: schema.tjAccounts.nickname, firmName: schema.tjPropFirms.name })
+          .from(schema.tjAccounts)
+          .leftJoin(schema.tjPropFirms, eq(schema.tjPropFirms.id, schema.tjAccounts.firmId))
+          .where(inArray(schema.tjAccounts.id, ids.accountIds))
+      : [],
+    ids.strategyIds.length ? db().select({ id: schema.tjStrategies.id, name: schema.tjStrategies.name, kind: schema.tjStrategies.kind }).from(schema.tjStrategies).where(inArray(schema.tjStrategies.id, ids.strategyIds)) : [],
+    ids.tagIds.length ? db().select({ id: schema.tjTags.id, name: schema.tjTags.name }).from(schema.tjTags).where(inArray(schema.tjTags.id, ids.tagIds)) : [],
+    ids.phaseIds.length ? db().select({ id: schema.tjAccountPhases.id, name: schema.tjAccountPhases.name }).from(schema.tjAccountPhases).where(inArray(schema.tjAccountPhases.id, ids.phaseIds)) : [],
+  ]);
+  return {
+    instruments: new Map(instruments.map((i) => [i.id, i.symbol])),
+    accounts: new Map(accounts.map((a) => [a.id, { nickname: a.nickname, firmName: a.firmName }])),
+    strategies: new Map(strategies.map((s) => [s.id, { name: s.name, kind: s.kind }])),
+    tags: new Map(tags.map((t) => [t.id, t.name])),
+    phases: new Map(phases.map((p) => [p.id, p.name])),
+  };
+}
+
+/** Recent closed trades across both divisions, for the compare page's searchable pickers. */
+export async function loadRecentTradesForCompare(limit = 300): Promise<{ id: string; label: string; assetClass: AssetClass; tradeDate: string }[]> {
+  const facts = await loadTradeFacts({ includeAll: true });
+  return [...facts]
+    .sort((a, b) => (b.closedAt ?? b.openedAt).getTime() - (a.closedAt ?? a.openedAt).getTime())
+    .slice(0, limit)
+    .map((t) => ({
+      id: t.id,
+      assetClass: t.assetClass,
+      tradeDate: t.tradeDate,
+      label: `${t.tradeDate} · ${t.instrument} · ${t.direction === "long" ? "Long" : "Short"} · ${t.accountNickname}${t.net === null ? "" : ` · ${t.net >= 0 ? "+" : ""}${t.net} ${t.currency}`}`,
+    }));
+}
+
 /* ---------------------------- Filter dropdowns ---------------------------- */
 
 export type FilterOptions = {
@@ -411,12 +545,16 @@ export type FilterOptions = {
 };
 
 /** Dropdown data for an analytics/calendar filter bar. Read-only; these tables belong to other engineers. */
-export async function loadFilterOptions(assetClass: AssetClass): Promise<FilterOptions> {
+export async function loadFilterOptions(assetClass: AnalyticsScope): Promise<FilterOptions> {
   const [accounts, firms, strategies, instruments] = await Promise.all([
-    db().select({ id: schema.tjAccounts.id, nickname: schema.tjAccounts.nickname, currency: schema.tjAccounts.currency }).from(schema.tjAccounts).where(eq(schema.tjAccounts.assetClass, assetClass)),
+    assetClass === "all"
+      ? db().select({ id: schema.tjAccounts.id, nickname: schema.tjAccounts.nickname, currency: schema.tjAccounts.currency }).from(schema.tjAccounts)
+      : db().select({ id: schema.tjAccounts.id, nickname: schema.tjAccounts.nickname, currency: schema.tjAccounts.currency }).from(schema.tjAccounts).where(eq(schema.tjAccounts.assetClass, assetClass)),
     db().select({ id: schema.tjPropFirms.id, name: schema.tjPropFirms.name }).from(schema.tjPropFirms),
     db().select({ id: schema.tjStrategies.id, name: schema.tjStrategies.name, kind: schema.tjStrategies.kind }).from(schema.tjStrategies),
-    db().select({ id: schema.tjInstruments.id, symbol: schema.tjInstruments.symbol }).from(schema.tjInstruments).where(eq(schema.tjInstruments.assetClass, assetClass)),
+    assetClass === "all"
+      ? db().select({ id: schema.tjInstruments.id, symbol: schema.tjInstruments.symbol }).from(schema.tjInstruments)
+      : db().select({ id: schema.tjInstruments.id, symbol: schema.tjInstruments.symbol }).from(schema.tjInstruments).where(eq(schema.tjInstruments.assetClass, assetClass)),
   ]);
   const accountIds = accounts.map((a) => a.id);
   const phases = accountIds.length

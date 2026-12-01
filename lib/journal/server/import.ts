@@ -1,14 +1,16 @@
 import "server-only";
-import { desc, eq, inArray } from "drizzle-orm";
+import { and, desc, eq, inArray } from "drizzle-orm";
 import { db, schema } from "@/db";
 import type { AssetClass } from "../constants";
 import { calculateCrypto, type CryptoSpec } from "../calc/crypto";
-import { calculateForex, type ForexSpec } from "../calc/forex";
+import { calculateForex, forexSpecFromInstrument, type ForexSpec } from "../calc/forex";
+import { forexSession } from "../calc/time";
 import type { ImportPresetId } from "../import/presets";
 import type { ParsedTradeRow, RowIssue } from "../import/mapping";
 import { duplicateKey } from "../import/duplicates";
+import { resolveForexSymbol } from "../import/symbols";
 import { slugify } from "@/lib/slug";
-import { toDateKey } from "./common";
+import { loadJournalSettings, toDateKey } from "./common";
 
 /**
  * Import data layer: reading batch history, fetching the keys needed for
@@ -61,11 +63,14 @@ export async function commitImportBatch(input: CommitInput): Promise<CommitResul
   const errorDetail: { row: number; message: string }[] = input.mappingErrors.map((e) => ({ row: e.row, message: e.message }));
   let duplicates = 0;
 
+  // Forex: only active, configured pairs are ever matched (an unknown symbol is reported, never created).
   const instruments =
     input.assetClass === "forex"
-      ? await db().select().from(schema.tjInstruments).where(eq(schema.tjInstruments.assetClass, "forex"))
+      ? await db().select().from(schema.tjInstruments).where(and(eq(schema.tjInstruments.assetClass, "forex"), eq(schema.tjInstruments.active, true)))
       : await db().select().from(schema.tjInstruments).where(eq(schema.tjInstruments.assetClass, "crypto"));
   const instrumentBySymbol = new Map(instruments.map((i) => [i.symbol.toUpperCase(), i]));
+  const forexSymbols = input.assetClass === "forex" ? instruments.map((i) => i.symbol.toUpperCase()) : [];
+  const settings = input.assetClass === "forex" ? await loadJournalSettings() : null;
 
   type ToInsert = {
     parsed: ParsedTradeRow;
@@ -106,16 +111,29 @@ export async function commitImportBatch(input: CommitInput): Promise<CommitResul
     }
     seenInBatch.add(key);
 
-    const symbol = (parsed.symbol ?? (input.assetClass === "forex" ? "EURUSD" : "")).toUpperCase();
+    const symbol =
+      input.assetClass === "forex"
+        ? parsed.symbol
+          ? (resolveForexSymbol(parsed.symbol, forexSymbols) ?? parsed.symbol.toUpperCase())
+          : forexSymbols.length === 1
+            ? forexSymbols[0]
+            : ""
+        : (parsed.symbol ?? "").toUpperCase();
     const instrument = instrumentBySymbol.get(symbol);
     if (!instrument) {
-      errorDetail.push({ row: parsed.row, message: `Unknown instrument "${symbol || "(none)"}". Add it under Trading instruments first.` });
+      errorDetail.push({
+        row: parsed.row,
+        message:
+          input.assetClass === "forex"
+            ? `"${parsed.symbol ?? "(no symbol)"}" is not one of your active Forex pairs. Add it under Instruments first.`
+            : `Unknown instrument "${symbol || "(none)"}". Add it under Trading instruments first.`,
+      });
       continue;
     }
 
     const commission = Math.abs(parsed.commission ?? 0);
     if (input.assetClass === "forex") {
-      const spec: ForexSpec = { baseCurrency: instrument.baseAsset, quoteCurrency: instrument.quoteCurrency, contractSize: instrument.contractSize, pipSize: instrument.pipSize ?? 0.0001 };
+      const spec: ForexSpec = forexSpecFromInstrument(instrument);
       const result = calculateForex(
         {
           direction: parsed.direction as "long" | "short",
@@ -149,8 +167,8 @@ export async function commitImportBatch(input: CommitInput): Promise<CommitResul
         conversion: result.conversion,
         pips: result.pips,
         pipValue: result.pipValue,
-        contractSize: instrument.contractSize,
-        pipSize: instrument.pipSize ?? 0.0001,
+        contractSize: spec.contractSize,
+        pipSize: spec.pipSize,
         conversionRate: result.conversion?.rate ?? null,
       });
     } else {
@@ -278,6 +296,8 @@ export async function commitImportBatch(input: CommitInput): Promise<CommitResul
           pnlSource: parsed.profit !== null ? "manual" : "calculated",
           realizedR: item.realizedR,
           conversion: item.conversion,
+          // Sessions apply to every forex pair, imported or entered by hand.
+          session: input.assetClass === "forex" ? forexSession(openedAt, settings?.sessions) : null,
           importBatchId: batch.id,
           externalId: parsed.externalId,
         })

@@ -151,6 +151,8 @@ describe.skipIf(!TEST_URL)("trading journal: trades (Postgres)", () => {
       mfe: null,
       media: [],
       fills: [],
+      thesis: "",
+      instrumentId: forexInstrument.id,
       session: "auto" as const,
       swap: -1.5,
       quoteToAccountRate: null,
@@ -318,6 +320,101 @@ describe.skipIf(!TEST_URL)("trading journal: trades (Postgres)", () => {
     expect(all.totals.count).toBe(all.total);
   });
 
+  /* ------------------------- Forex beyond EURUSD ------------------------- */
+
+  it("creates a USDJPY pair and a trade on it end to end (account = base → ÷ price; pip 0.01)", async () => {
+    const { and, eq } = await import("drizzle-orm");
+    const [existing] = await dbmod
+      .db()
+      .select()
+      .from(dbmod.schema.tjInstruments)
+      .where(and(eq(dbmod.schema.tjInstruments.assetClass, "forex"), eq(dbmod.schema.tjInstruments.symbol, "USDJPY")))
+      .limit(1);
+    const spec = { contractSize: 100_000, pipSize: 0.01, tickSize: 0.001, pricePrecision: 3, quantityPrecision: 2, minQuantity: 0.01, commissionPerLot: null, notes: "", active: true };
+    let usdjpyId: string;
+    if (existing) {
+      await instruments.updateForexInstrument(existing.id, spec);
+      usdjpyId = existing.id;
+    } else {
+      const row = await instruments.createForexInstrument({ ...spec, symbol: "usdjpy", displayName: "", baseAsset: "usd", quoteCurrency: "jpy" });
+      expect(row.symbol).toBe("USDJPY");
+      expect(row.baseAsset).toBe("USD");
+      expect(row.quoteCurrency).toBe("JPY");
+      usdjpyId = row.id;
+      createdInstrumentIds.push(row.id);
+    }
+
+    const res = await trades.createForexTrade(
+      baseForexInput({
+        instrumentId: usdjpyId,
+        direction: "short",
+        entryPrice: 155,
+        exitPrice: 154.5,
+        stopLoss: 155.4,
+        takeProfit: 154,
+        quantity: 1,
+        commission: 0,
+        swap: 0,
+        thesis: "BoJ fade into Asia high",
+      }),
+    );
+    createdTradeIds.push(res.id);
+    const detail = await trades.getTradeDetail(res.id);
+    expect(detail?.trade.instrumentId).toBe(usdjpyId);
+    expect(detail?.trade.thesis).toBe("BoJ fade into Asia high");
+    expect(detail?.forex?.pipSize).toBe(0.01);
+    expect(detail?.forex?.pips).toBe(50);
+    expect(detail?.forex?.pipValue).toBeCloseTo(1000 / 154.5, 6);
+    expect(detail?.trade.grossPnl).toBeCloseTo(50_000 / 154.5, 6);
+    expect(detail?.trade.initialRisk).toBeCloseTo(40_000 / 155.4, 6);
+    expect(detail?.trade.conversion).toMatchObject({ from: "JPY", to: "USD" });
+    expect(detail?.trade.session).toBe("london"); // 09:00 UTC in January
+
+    const view = await trades.getTradeView(res.id);
+    expect(view?.instrument.symbol).toBe("USDJPY");
+
+    const listed = await trades.listTrades({ accountId: forexAccountId, instrumentId: usdjpyId });
+    expect(listed.items.map((t) => t.id)).toContain(res.id);
+    expect(listed.items.find((t) => t.id === res.id)?.assetClass).toBe("forex");
+  });
+
+  it("refuses a crypto instrument or an inactive pair for a forex trade, but keeps an inactive pair on edit", async () => {
+    await expect(trades.createForexTrade(baseForexInput({ instrumentId: cryptoInstrumentId }))).rejects.toThrow(/Forex pair/);
+    const base = `Q${String.fromCharCode(65 + Math.floor(Math.random() * 26))}${String.fromCharCode(65 + Math.floor(Math.random() * 26))}`;
+    const row = await instruments.createForexInstrument({ symbol: `${base}USD`, displayName: "", baseAsset: base, quoteCurrency: "USD", contractSize: 100_000, pipSize: 0.0001, pricePrecision: 5, quantityPrecision: 2, notes: "", active: true });
+    createdInstrumentIds.push(row.id);
+    const res = await trades.createForexTrade(baseForexInput({ instrumentId: row.id }));
+    createdTradeIds.push(res.id);
+    await instruments.setForexInstrumentActive(row.id, false);
+    await expect(trades.createForexTrade(baseForexInput({ instrumentId: row.id }))).rejects.toThrow(/inactive/);
+    await expect(trades.updateForexTrade(res.id, baseForexInput({ instrumentId: row.id, notes: "edited" }))).resolves.toMatchObject({ id: res.id });
+    await expect(instruments.deleteForexInstrument(row.id)).rejects.toThrow(common.JournalError);
+  });
+
+  it("validates Forex pairs: six letters, base ≠ quote, positive sizes, sensible precision", async () => {
+    const ok = { displayName: "", contractSize: 100_000, pipSize: 0.0001, pricePrecision: 5, quantityPrecision: 2, notes: "", active: true };
+    expect(() => instruments.validateForexPair({ ...ok, symbol: "EURUS", baseAsset: "EUR", quoteCurrency: "US" })).toThrow(/six letters/);
+    expect(() => instruments.validateForexPair({ ...ok, symbol: "USDUSD", baseAsset: "USD", quoteCurrency: "USD" })).toThrow(/differ/);
+    expect(() => instruments.validateForexPair({ ...ok, symbol: "GBPUSD", baseAsset: "GBP", quoteCurrency: "USD", contractSize: 0 })).toThrow(/contract size/);
+    expect(() => instruments.validateForexPair({ ...ok, symbol: "GBPUSD", baseAsset: "GBP", quoteCurrency: "USD", pipSize: 0 })).toThrow(/pip size/);
+    expect(() => instruments.validateForexPair({ ...ok, symbol: "GBPUSD", baseAsset: "GBP", quoteCurrency: "USD", pricePrecision: 2 })).toThrow(/decimals/);
+    expect(() => instruments.validateForexPair({ ...ok, symbol: "GBPJPY", baseAsset: "GBP", quoteCurrency: "USD" })).toThrow(/GBPUSD/);
+    expect(instruments.validateForexPair({ ...ok, symbol: "gbp/jpy", baseAsset: "gbp", quoteCurrency: "jpy", pipSize: 0.01, pricePrecision: 3 }).symbol).toBe("GBPJPY");
+  });
+
+  it("lists Forex and crypto trades together when no asset class is given", async () => {
+    const f = await trades.createForexTrade(baseForexInput());
+    const c = await trades.createCryptoTrade(baseCryptoInput());
+    createdTradeIds.push(f.id, c.id);
+    const all = await trades.listTrades({ pageSize: 200, from: "2026-01-05", to: "2026-01-06", sort: "date", sortDir: "asc" });
+    const ids = all.items.map((t) => t.id);
+    expect(ids).toContain(f.id);
+    expect(ids).toContain(c.id);
+    expect(new Set(all.items.map((t) => t.assetClass))).toEqual(new Set(["forex", "crypto"]));
+    // Money is totalled per currency, never across them.
+    expect(Object.keys(all.totals.netByCurrency)).toEqual(expect.arrayContaining(["USD", "USDT"]));
+  });
+
   /* -------------------------------- Crypto --------------------------------- */
 
   function baseCryptoInput(overrides: Partial<Parameters<typeof trades.createCryptoTrade>[0]> = {}) {
@@ -359,6 +456,7 @@ describe.skipIf(!TEST_URL)("trading journal: trades (Postgres)", () => {
       notes: "",
       lesson: "",
       privateNotes: "",
+      thesis: "",
       mae: null,
       mfe: null,
       media: [],

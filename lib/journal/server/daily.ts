@@ -1,23 +1,41 @@
 import "server-only";
-import { and, desc, eq } from "drizzle-orm";
+import { and, desc, eq, gt, lt } from "drizzle-orm";
 import { db, schema } from "@/db";
-import type { AssetClass, JournalPublication } from "../constants";
+import type { AssetClass } from "../constants";
 import { isEligible, outcome } from "../calc/metrics";
 import { loadTradeFacts, type JournalTradeFact } from "./facts";
 
-/** Daily journal reads for /daily (list + editor). */
+/** Daily journal reads for /daily (list + editor). Every entry is private. */
 
 export type DailyJournalRow = typeof schema.tjDailyJournals.$inferSelect;
 
-export async function listDailyJournals(filter: { assetClass?: AssetClass; publication?: JournalPublication } = {}): Promise<DailyJournalRow[]> {
+export async function listDailyJournals(filter: { assetClass?: AssetClass } = {}): Promise<DailyJournalRow[]> {
   const where = [];
   if (filter.assetClass) where.push(eq(schema.tjDailyJournals.assetClass, filter.assetClass));
-  if (filter.publication) where.push(eq(schema.tjDailyJournals.publication, filter.publication));
   return db()
     .select()
     .from(schema.tjDailyJournals)
     .where(where.length ? and(...where) : undefined)
     .orderBy(desc(schema.tjDailyJournals.journalDate));
+}
+
+/** The nearest existing entries before/after `date`, for the prev/next-with-content hint on the day picker. */
+export async function listAdjacentJournalDates(assetClass: AssetClass, date: string): Promise<{ previous: string | null; next: string | null }> {
+  const [[prev], [next]] = await Promise.all([
+    db()
+      .select({ journalDate: schema.tjDailyJournals.journalDate })
+      .from(schema.tjDailyJournals)
+      .where(and(eq(schema.tjDailyJournals.assetClass, assetClass), lt(schema.tjDailyJournals.journalDate, date)))
+      .orderBy(desc(schema.tjDailyJournals.journalDate))
+      .limit(1),
+    db()
+      .select({ journalDate: schema.tjDailyJournals.journalDate })
+      .from(schema.tjDailyJournals)
+      .where(and(eq(schema.tjDailyJournals.assetClass, assetClass), gt(schema.tjDailyJournals.journalDate, date)))
+      .orderBy(schema.tjDailyJournals.journalDate)
+      .limit(1),
+  ]);
+  return { previous: prev?.journalDate ?? null, next: next?.journalDate ?? null };
 }
 
 export async function getDailyJournalRow(assetClass: AssetClass, date: string): Promise<DailyJournalRow | null> {
@@ -37,25 +55,26 @@ export async function getDailyJournalById(id: string): Promise<DailyJournalRow |
 export type DailyEditorData = {
   journal: DailyJournalRow | null;
   trades: JournalTradeFact[];
-  net: number;
+  /** Net P&L, one figure per currency — trades on this day may span accounts in different currencies. */
+  netByCurrency: Record<string, number>;
   r: number | null;
   wins: number;
   losses: number;
   breakevens: number;
 };
 
-/** Trades of `date` for `assetClass`, drafts included (an admin view of that day). */
+/** Trades of `date` for `assetClass` (an owner-only view of that day; there is no draft/published split any more). */
 export async function getDailyEditorData(assetClass: AssetClass, date: string): Promise<DailyEditorData> {
   const [journal, trades] = await Promise.all([getDailyJournalRow(assetClass, date), loadTradeFacts({ assetClass, from: date, to: date, includeAll: true })]);
   const eligible = trades.filter((t): t is JournalTradeFact & { net: number } => isEligible(t));
-  let net = 0;
+  const netByCurrency: Record<string, number> = {};
   let wins = 0;
   let losses = 0;
   let breakevens = 0;
   let rSum = 0;
   let rCount = 0;
   for (const t of eligible) {
-    net += t.net;
+    netByCurrency[t.currency] = Math.round(((netByCurrency[t.currency] ?? 0) + t.net) * 100) / 100;
     const o = outcome(t);
     if (o === "win") wins += 1;
     else if (o === "loss") losses += 1;
@@ -68,7 +87,7 @@ export async function getDailyEditorData(assetClass: AssetClass, date: string): 
   return {
     journal,
     trades,
-    net: Math.round(net * 100) / 100,
+    netByCurrency,
     r: rCount ? Math.round((rSum / rCount) * 100) / 100 : null,
     wins,
     losses,

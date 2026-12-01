@@ -3,21 +3,21 @@ import { and, eq, gt, lt, or, sql } from "drizzle-orm";
 import { db, schema } from "@/db";
 
 /**
- * Database-backed password-attempt throttling (sign-in and "confirm your
- * current password"). State lives in Postgres, so it holds across
- * serverless instances.
+ * Database-backed access-code throttling: the owner entrance (identifier
+ * "owner"), "confirm your current code", and every share entrance
+ * (identifier "share:<publicId>"). State lives in Postgres, so it holds
+ * across serverless instances.
  *
  * Limits over a 15-minute window, counting failures only:
- *  - 5 for one email from one network (IP, or IPv6 /64)   → stops guessing
- *  - 20 from one network across all emails                 → stops spraying
- *  - 50 for one email across all networks, unless the
- *    request comes from a device that has signed in to that
- *    account before (trusted-device cookie)                → stops distributed
+ *  - 5 for one identifier from one network (IP, or IPv6 /64) → stops guessing
+ *  - 20 from one network across all identifiers               → stops spraying shares
+ *  - 50 for one identifier across all networks, unless the
+ *    request comes from a trusted device (owner only)         → stops distributed
  *    guessing without letting a stranger lock the owner out
  *
  * Race-proof: each attempt is reserved (recorded as a failure) inside a
- * transaction holding advisory locks on the email and network, before any
- * password hashing happens. Concurrent requests therefore cannot all slip
+ * transaction holding advisory locks on the identifier and network, before
+ * any hashing happens. Concurrent requests therefore cannot all slip
  * past the limit. A successful attempt is then flipped to success.
  */
 
@@ -61,7 +61,7 @@ export async function beginPasswordAttempt(input: {
   });
 }
 
-/** Marks a reserved attempt as a successful sign-in and clears the failure streak for that email. */
+/** Marks a reserved attempt as a successful entry and clears the failure streak for that identifier. */
 export async function completeSignIn(attemptId: string, identifier: string) {
   const a = schema.accessAttempts;
   await db().update(a).set({ success: true }).where(eq(a.id, attemptId));
@@ -75,7 +75,7 @@ export async function completeSignIn(attemptId: string, identifier: string) {
   }
 }
 
-/** Removes a reserved attempt that succeeded but is not a sign-in (e.g. a correct "current password"). */
+/** Removes a reserved attempt that succeeded but is not an entry (e.g. a correct "current code"). */
 export async function releaseAttempt(attemptId: string) {
   await db().delete(schema.accessAttempts).where(eq(schema.accessAttempts.id, attemptId));
 }

@@ -11,15 +11,19 @@ import {
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 import { localDataDir } from "../env";
 import { generateToken, hmac } from "../auth/crypto";
+import { mediaIdFromStorageKey, mediaUrl } from "../media/url";
 
 /**
- * Object storage abstraction.
- *  - `s3`: Cloudflare R2 (or any S3-compatible store). Browsers upload directly
- *    with short-lived presigned PUT URLs; the bucket is served publicly from
- *    S3_PUBLIC_URL (e.g. an R2 custom domain).
- *  - `local`: files on disk under LOCAL_DATA_DIR/uploads, uploaded through an
- *    authenticated route handler and served by `app/media/[...key]/route.ts`.
- *    Development only — serverless hosts have no persistent disk.
+ * Private object storage. Nothing in storage has a public URL: every image
+ * is read on the server and streamed by app/media/[id]/route.ts (owner) or
+ * app/s/[publicId]/media/[id]/route.ts (guest) after an authorisation check.
+ *  - `s3`: a PRIVATE S3-compatible bucket (Cloudflare R2, S3, MinIO…). The
+ *    browser uploads with a short-lived presigned PUT bound to one key,
+ *    content type and size; reads are server-side GETs with the bucket keys.
+ *    Do not attach a public domain or public bucket policy.
+ *  - `local`: files on disk under LOCAL_DATA_DIR/uploads, written through
+ *    app/media/upload/route.ts (owner session + HMAC-signed URL). Development
+ *    only — serverless hosts have no persistent disk.
  */
 
 export type UploadTarget = { method: "PUT"; url: string; headers: Record<string, string> };
@@ -33,7 +37,6 @@ export interface Storage {
   put(key: string, body: Buffer, contentType: string): Promise<void>;
   delete(key: string): Promise<void>;
   exists(key: string): Promise<boolean>;
-  publicUrl(key: string): string;
 }
 
 /* ------------------------------- local ----------------------------------- */
@@ -42,8 +45,9 @@ const uploadsDir = () => path.join(localDataDir(), "uploads");
 
 function resolveLocal(key: string): string {
   if (!/^[a-z0-9][a-z0-9/_.-]*$/i.test(key) || key.includes("..")) throw new Error("Invalid storage key");
-  const full = path.join(uploadsDir(), key);
-  if (!full.startsWith(uploadsDir())) throw new Error("Invalid storage key");
+  const root = uploadsDir();
+  const full = path.join(root, key);
+  if (!full.startsWith(root + path.sep)) throw new Error("Invalid storage key");
   return full;
 }
 
@@ -58,7 +62,7 @@ const localStorage: Storage = {
     const expires = Date.now() + 10 * 60 * 1000;
     const sig = signLocalUpload(key, expires, contentType, size);
     const qs = new URLSearchParams({ key, expires: String(expires), sig, size: String(size), nonce: generateToken() });
-    return { url: `/api/admin/uploads/local?${qs.toString()}`, method: "PUT", headers: { "Content-Type": contentType } };
+    return { url: `/media/upload?${qs.toString()}`, method: "PUT", headers: { "Content-Type": contentType } };
   },
   async get(key) {
     try {
@@ -83,10 +87,6 @@ const localStorage: Storage = {
       return false;
     }
   },
-  publicUrl(key) {
-    // Keys look like `media/2026/11/<id>.jpg`, served by app/media/[...key]/route.ts.
-    return `/${key}`;
-  },
 };
 
 /* --------------------------------- s3 ------------------------------------ */
@@ -94,11 +94,9 @@ const localStorage: Storage = {
 let s3Client: S3Client | null = null;
 
 function s3Config() {
-  const { S3_ENDPOINT, S3_REGION, S3_BUCKET, S3_ACCESS_KEY_ID, S3_SECRET_ACCESS_KEY, S3_PUBLIC_URL } = process.env;
-  if (!S3_ENDPOINT || !S3_BUCKET || !S3_ACCESS_KEY_ID || !S3_SECRET_ACCESS_KEY || !S3_PUBLIC_URL) {
-    throw new Error(
-      "STORAGE_DRIVER=s3 requires S3_ENDPOINT, S3_BUCKET, S3_ACCESS_KEY_ID, S3_SECRET_ACCESS_KEY and S3_PUBLIC_URL.",
-    );
+  const { S3_ENDPOINT, S3_REGION, S3_BUCKET, S3_ACCESS_KEY_ID, S3_SECRET_ACCESS_KEY } = process.env;
+  if (!S3_ENDPOINT || !S3_BUCKET || !S3_ACCESS_KEY_ID || !S3_SECRET_ACCESS_KEY) {
+    throw new Error("STORAGE_DRIVER=s3 requires S3_ENDPOINT, S3_BUCKET, S3_ACCESS_KEY_ID and S3_SECRET_ACCESS_KEY (a private bucket).");
   }
   return {
     endpoint: S3_ENDPOINT,
@@ -106,7 +104,6 @@ function s3Config() {
     bucket: S3_BUCKET,
     accessKeyId: S3_ACCESS_KEY_ID,
     secretAccessKey: S3_SECRET_ACCESS_KEY,
-    publicUrl: S3_PUBLIC_URL.replace(/\/+$/, ""),
   };
 }
 
@@ -153,7 +150,8 @@ const s3Storage: Storage = {
         Key: key,
         Body: body,
         ContentType: contentType,
-        CacheControl: "public, max-age=31536000, immutable",
+        // Objects are only ever read by the server; never cache them in shared caches.
+        CacheControl: "private, no-store",
       }),
     );
   },
@@ -168,9 +166,6 @@ const s3Storage: Storage = {
       return false;
     }
   },
-  publicUrl(key) {
-    return `${s3Config().publicUrl}/${key}`;
-  },
 };
 
 export function storage(): Storage {
@@ -182,6 +177,13 @@ export function storage(): Storage {
   return driver === "s3" ? s3Storage : localStorage;
 }
 
+/**
+ * @deprecated Media has no public URL any more. Use `mediaUrl(id)` from
+ * `@/lib/media/url` (or `@/lib/media/service`). Kept for callers that still
+ * hold a storage key: returns the owner-only `/media/<id>` URL for the media
+ * id inside the key, or "" when the key holds none. Never a bucket URL.
+ */
 export function publicMediaUrl(storageKey: string): string {
-  return storage().publicUrl(storageKey);
+  const id = mediaIdFromStorageKey(storageKey);
+  return id ? mediaUrl(id) : "";
 }

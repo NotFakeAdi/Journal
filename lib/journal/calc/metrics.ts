@@ -94,6 +94,8 @@ export type Summary = {
   averageRiskPct: number | null;
   maxWinStreak: number;
   maxLossStreak: number;
+  /** The streak still open at the most recent (last-closed) eligible trade; breakevens don't end it. */
+  currentStreak: { type: "win" | "loss" | "none"; count: number };
   maxDrawdown: number;
   commission: number;
   financing: number;
@@ -188,6 +190,7 @@ export function summarize(all: TradeFact[], opts: MetricOptions = {}): Summary {
     averageRiskPct: riskPcts.length ? round(avg(riskPcts) as number, 2) : null,
     maxWinStreak,
     maxLossStreak,
+    currentStreak: winStreak > 0 ? { type: "win", count: winStreak } : lossStreak > 0 ? { type: "loss", count: lossStreak } : { type: "none", count: 0 },
     maxDrawdown: round(maxDrawdown, 2),
     commission: round(commission, 2),
     financing: round(financing, 2),

@@ -5,7 +5,7 @@
 
 export const ASSET_CLASSES = ["forex", "crypto"] as const;
 export type AssetClass = (typeof ASSET_CLASSES)[number];
-export const ASSET_CLASS_LABELS: Record<AssetClass, string> = { forex: "Forex (EURUSD)", crypto: "Crypto" };
+export const ASSET_CLASS_LABELS: Record<AssetClass, string> = { forex: "Forex", crypto: "Crypto" };
 
 export const DIRECTIONS = ["long", "short"] as const;
 export type Direction = (typeof DIRECTIONS)[number];
@@ -157,7 +157,7 @@ export const MEDIA_KIND_LABELS: Record<TradeMediaKind, string> = {
 export const PLAN_FOLLOWED = ["yes", "no", "partial"] as const;
 export type PlanFollowed = (typeof PLAN_FOLLOWED)[number];
 
-/** EURUSD sessions; crypto trades are never given one. */
+/** Forex sessions (every forex pair); crypto trades are never given one. */
 export const FOREX_SESSIONS = ["asia", "london", "overlap", "new_york", "off"] as const;
 export type ForexSession = (typeof FOREX_SESSIONS)[number];
 export const SESSION_LABELS: Record<ForexSession, string> = {
@@ -171,6 +171,59 @@ export const SESSION_LABELS: Record<ForexSession, string> = {
 export const TIMEFRAMES = ["1m", "3m", "5m", "15m", "30m", "1h", "4h", "1D", "1W"] as const;
 
 export const STRATEGY_KINDS = ["strategy", "setup"] as const;
+
+/**
+ * ICT/SMC vocabulary offered as suggestions (datalists) only. The trader can
+ * type anything; nothing is ever judged valid or invalid from these words.
+ */
+export const ENTRY_MODEL_SUGGESTIONS = [
+  "Liquidity sweep",
+  "Market structure shift (MSS)",
+  "Change in state of delivery (CISD)",
+  "Fair value gap (FVG)",
+  "Order block",
+  "Breaker block",
+  "Optimal trade entry (OTE)",
+  "SMT divergence",
+  "HTF bias + LTF confirmation",
+  "Breakout",
+  "Retest",
+] as const;
+
+export const MARKET_BIAS_SUGGESTIONS = ["Bullish", "Bearish", "Neutral", "HTF bullish, LTF bearish", "HTF bearish, LTF bullish", "Range"] as const;
+
+export const EMOTION_SUGGESTIONS = ["Calm", "Confident", "Focused", "Patient", "Anxious", "Impatient", "Fearful", "Greedy", "Frustrated", "Bored", "Euphoric", "Revenge-minded"] as const;
+
+/**
+ * Common spot-FX pairs offered as presets when adding a Forex instrument.
+ * Standard 100,000-unit lots; pip 0.01 for JPY-quoted pairs, else 0.0001.
+ * Every value can be changed before saving — your broker's spec wins.
+ */
+export const FOREX_PAIR_PRESETS: { symbol: string; base: string; quote: string; group: "Major" | "Cross" | "JPY" }[] = [
+  { symbol: "EURUSD", base: "EUR", quote: "USD", group: "Major" },
+  { symbol: "GBPUSD", base: "GBP", quote: "USD", group: "Major" },
+  { symbol: "AUDUSD", base: "AUD", quote: "USD", group: "Major" },
+  { symbol: "NZDUSD", base: "NZD", quote: "USD", group: "Major" },
+  { symbol: "USDCAD", base: "USD", quote: "CAD", group: "Major" },
+  { symbol: "USDCHF", base: "USD", quote: "CHF", group: "Major" },
+  { symbol: "USDJPY", base: "USD", quote: "JPY", group: "JPY" },
+  { symbol: "EURJPY", base: "EUR", quote: "JPY", group: "JPY" },
+  { symbol: "GBPJPY", base: "GBP", quote: "JPY", group: "JPY" },
+  { symbol: "AUDJPY", base: "AUD", quote: "JPY", group: "JPY" },
+  { symbol: "CADJPY", base: "CAD", quote: "JPY", group: "JPY" },
+  { symbol: "CHFJPY", base: "CHF", quote: "JPY", group: "JPY" },
+  { symbol: "NZDJPY", base: "NZD", quote: "JPY", group: "JPY" },
+  { symbol: "EURGBP", base: "EUR", quote: "GBP", group: "Cross" },
+  { symbol: "EURCHF", base: "EUR", quote: "CHF", group: "Cross" },
+  { symbol: "EURAUD", base: "EUR", quote: "AUD", group: "Cross" },
+  { symbol: "EURCAD", base: "EUR", quote: "CAD", group: "Cross" },
+  { symbol: "EURNZD", base: "EUR", quote: "NZD", group: "Cross" },
+  { symbol: "GBPCHF", base: "GBP", quote: "CHF", group: "Cross" },
+  { symbol: "GBPAUD", base: "GBP", quote: "AUD", group: "Cross" },
+  { symbol: "GBPCAD", base: "GBP", quote: "CAD", group: "Cross" },
+  { symbol: "AUDCAD", base: "AUD", quote: "CAD", group: "Cross" },
+  { symbol: "AUDNZD", base: "AUD", quote: "NZD", group: "Cross" },
+];
 export const TAG_KINDS = ["mistake", "tag"] as const;
 
 export const REVIEW_KINDS = ["weekly", "monthly"] as const;

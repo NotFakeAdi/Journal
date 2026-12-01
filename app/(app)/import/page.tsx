@@ -10,12 +10,12 @@ import { PageHeader } from "@/components/ui/ui";
 import { listImportBatches } from "@/lib/journal/server/import";
 import { requireOwnerPage } from "@/lib/auth/dal";
 
-export const metadata: Metadata = { title: "Import / export" };
+export const metadata: Metadata = { title: "Import trades" };
 
 export default function ImportExportPage() {
   return (
     <div className="space-y-10">
-      <PageHeader eyebrow="Trading journal" title="Import / export" description="Bring in trade history as draft trades, or download your data." />
+      <PageHeader eyebrow="Data" title="Import trades" description="Bring in trade history from a CSV export. Imported trades land in one batch you can remove later." />
       <Suspense fallback={<Bone className="h-96 w-full" aria-hidden />}>
         <Content />
       </Suspense>
@@ -33,7 +33,7 @@ async function Content() {
 
   return (
     <div className="space-y-10">
-      <Section title="Import trades" description="CSV upload, read in your browser. Imported trades are created as drafts in one batch you can remove later.">
+      <Section title="Import trades" description="CSV upload, read in your browser. Forex rows are matched to your active Forex pairs; anything else is listed as skipped.">
         <ImportWizard accounts={accounts} phases={phases} />
       </Section>
 
@@ -41,29 +41,13 @@ async function Content() {
         <ImportHistory batches={batches} />
       </Section>
 
-      <Section title="Export" description="CSV or JSON downloads of your journal data.">
-        <ul className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
-          {[
-            { href: "/export/all-trades?format=csv", label: "All trades (CSV)" },
-            { href: "/export/all-trades?format=json", label: "All trades (JSON)" },
-            { href: "/export/forex-trades?format=csv", label: "Forex trades (CSV)" },
-            { href: "/export/crypto-trades?format=csv", label: "Crypto trades (CSV)" },
-            { href: "/export/daily-journals?format=json", label: "Daily journals (JSON)" },
-            { href: "/export/transactions?format=csv", label: "Transactions (CSV)" },
-            { href: "/export/backup", label: "Full JSON backup" },
-          ].map((e) => (
-            <li key={e.href}>
-              <Link href={e.href} className="block border border-rule-soft px-3 py-2 text-sm hover:border-ink">
-                {e.label}
-              </Link>
-            </li>
-          ))}
-        </ul>
-        <p className="meta mt-3">
-          For one account or a date range, add <code>&amp;accountId=…</code> or <code>&amp;from=YYYY-MM-DD&amp;to=YYYY-MM-DD</code> to the trade export
-          links above.
-        </p>
-      </Section>
+      <p className="text-sm text-muted">
+        Spreadsheet exports, the complete backup and restore are on{" "}
+        <Link href="/export" className="text-ink underline underline-offset-4">
+          Export &amp; backup
+        </Link>
+        .
+      </p>
     </div>
   );
 }

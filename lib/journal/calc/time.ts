@@ -1,5 +1,6 @@
 /**
- * Time zones, trading days and EURUSD sessions (Intl only, DST-aware).
+ * Time zones, trading days and forex sessions (Intl only, DST-aware). Sessions
+ * apply to every forex pair; crypto trades are never given one.
  */
 
 import type { ForexSession } from "../constants";
@@ -112,7 +113,7 @@ function inWindow(date: Date, w: SessionWindow): boolean {
   return start <= end ? t >= start && t < end : t >= start || t < end;
 }
 
-/** The EURUSD session a trade was entered in. London and New York together count as the overlap. */
+/** The forex session a trade (any pair) was entered in. London and New York together count as the overlap. */
 export function forexSession(openedAt: Date, sessions: Record<"asia" | "london" | "new_york", SessionWindow> = DEFAULT_SESSIONS): ForexSession {
   const london = inWindow(openedAt, sessions.london);
   const newYork = inWindow(openedAt, sessions.new_york);

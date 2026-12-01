@@ -5,13 +5,15 @@ import { hmac } from "./crypto";
 
 /**
  * Trusted-device cookie (OWASP "device cookie" pattern). After a successful
- * sign-in the browser receives an HMAC bound to the account's email. Devices
- * that carry it are exempt from the per-email lockout, so a stranger who
- * repeatedly fails to sign in as the owner cannot lock the owner out. They
- * remain subject to the per-network limits.
+ * entry the browser receives an HMAC bound to the identifier, which for the
+ * owner includes a fingerprint of the current access-code hash (see
+ * ownerDeviceIdentifier), so changing the code retires every trusted device.
+ * Devices that carry it are exempt from the overall lockout, so a stranger who
+ * keeps entering wrong codes cannot lock the owner out. They remain subject
+ * to the per-network limits.
  */
 
-const COOKIE = process.env.NODE_ENV === "production" ? "__Host-bsk_device" : "bsk_device";
+const COOKIE = process.env.NODE_ENV === "production" ? "__Host-journal_device" : "journal_device";
 const YEAR_S = 365 * 24 * 60 * 60;
 
 function tokenFor(identifier: string) {

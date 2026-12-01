@@ -34,7 +34,7 @@ export type MappingResult = {
   parsed: ParsedTradeRow[];
   /** Rows that failed validation and were not included in `parsed`. */
   errors: RowIssue[];
-  /** Rows skipped because they did not match the required symbol (e.g. MT4 EURUSD-only). */
+  /** Rows skipped because their symbol is not one being imported (e.g. not a configured Forex pair). */
   skipped: { row: number; reason: string }[];
 };
 
@@ -103,7 +103,16 @@ export function mapRows(
   headers: string[],
   rows: string[][],
   mapping: ColumnMapping,
-  opts: { dateFormat: DateFormat; timeZone: string; onlySymbol?: string },
+  opts: {
+    dateFormat: DateFormat;
+    timeZone: string;
+    onlySymbol?: string;
+    /**
+     * Maps a row's raw symbol to the symbol it is imported as, or a reason to skip it
+     * (e.g. resolveForexSymbol against the configured, active Forex pairs).
+     */
+    resolveSymbol?: (raw: string | null) => { ok: true; symbol: string | null } | { ok: false; reason: string };
+  },
 ): MappingResult {
   const parsed: ParsedTradeRow[] = [];
   const errors: RowIssue[] = [];
@@ -115,10 +124,18 @@ export function mapRows(
     const rec = rowToRecord(headers, cells);
     const get = (f: TargetField) => (mapping[f] ? rec[mapping[f] as string] : undefined);
 
-    const symbol = get("symbol")?.trim() || null;
+    let symbol = get("symbol")?.trim() || null;
     if (opts.onlySymbol && symbol && symbol.toUpperCase() !== opts.onlySymbol.toUpperCase()) {
       skipped.push({ row: rowNum, reason: `Symbol "${symbol}" is not ${opts.onlySymbol}.` });
       return;
+    }
+    if (opts.resolveSymbol) {
+      const resolved = opts.resolveSymbol(symbol);
+      if (!resolved.ok) {
+        skipped.push({ row: rowNum, reason: resolved.reason });
+        return;
+      }
+      symbol = resolved.symbol;
     }
 
     const dir = direction(get("direction"));

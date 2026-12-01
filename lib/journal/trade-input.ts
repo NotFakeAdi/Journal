@@ -81,6 +81,8 @@ const tradeBaseSchema = z.object({
   disciplineRating: z.number().int().min(1).max(5).nullable().optional(),
   mistakeTagIds: z.array(id).max(20).default([]),
 
+  /** The trade idea in one or two sentences. */
+  thesis: trimmed(1000),
   entryReason: trimmed(2000),
   exitReason: trimmed(2000),
   notes: trimmed(5000),
@@ -95,8 +97,14 @@ const tradeBaseSchema = z.object({
 });
 
 export const forexTradeInputSchema = tradeBaseSchema.extend({
+  /**
+   * The Forex pair (an active tj_instruments row with asset_class "forex").
+   * Omitted only by legacy callers: the seeded EURUSD pair is used then.
+   */
+  instrumentId: optionalId,
   session: z.enum(FOREX_SESSIONS).or(z.literal("auto")).nullable().default("auto"),
   swap: money.default(0),
+  /** Quote → account currency, needed only when the account is in neither the pair's base nor its quote currency. */
   quoteToAccountRate: z.number().finite().positive().nullable().optional(),
 });
 export type ForexTradeInput = z.infer<typeof forexTradeInputSchema>;

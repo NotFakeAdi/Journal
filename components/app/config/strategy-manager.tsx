@@ -2,7 +2,7 @@
 
 import { useRouter } from "next/navigation";
 import { useState, useTransition } from "react";
-import { createStrategyAction, deleteStrategyAction, setStrategyActiveAction, updateStrategyAction } from "@/lib/journal/actions/strategies";
+import { addCommonIctSmcSetupsAction, createStrategyAction, deleteStrategyAction, setStrategyActiveAction, updateStrategyAction } from "@/lib/journal/actions/strategies";
 import { ASSET_CLASSES, type AssetClass } from "@/lib/journal/constants";
 import type { StrategyStats } from "@/lib/journal/server/strategies";
 import { useToast } from "@/components/ui/toast";
@@ -55,13 +55,34 @@ export function StrategyManager({ strategies }: { strategies: StrategyRow[] }) {
     });
   }
 
+  function addCommonSetups() {
+    startPending(async () => {
+      const res = await addCommonIctSmcSetupsAction();
+      if (!res.ok) {
+        toast.show(res.error, "error");
+        return;
+      }
+      if (res.data.added) {
+        toast.show(`Added ${res.data.added} setup${res.data.added === 1 ? "" : "s"}`, "success");
+        router.refresh();
+      } else {
+        toast.show("All of those setups already exist", "info");
+      }
+    });
+  }
+
   return (
     <Panel
       title="Strategies & setups"
       actions={
-        <Button variant="primary" size="sm" onClick={() => setEditing("new")}>
-          + New
-        </Button>
+        <div className="flex gap-2">
+          <Button variant="ghost" size="sm" onClick={addCommonSetups} disabled={pending}>
+            + Add common ICT/SMC setups
+          </Button>
+          <Button variant="primary" size="sm" onClick={() => setEditing("new")}>
+            + New
+          </Button>
+        </div>
       }
     >
       {strategies.length ? (

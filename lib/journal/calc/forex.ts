@@ -1,16 +1,21 @@
 /**
- * EURUSD (and any spot-FX pair configured the same way) calculations.
+ * Spot-FX calculations for any currency pair, driven by the pair's spec
+ * (a tj_instruments row with asset_class "forex"). Prices are quoted as
+ * QUOTE per 1 BASE (EURUSD 1.0850 = 1.0850 USD per EUR; USDJPY 155.20 =
+ * 155.20 JPY per USD).
  *
- *  pips          = direction × (exit − entry) ÷ pip size            (EURUSD pip = 0.0001)
- *  gross (quote) = direction × (exit − entry) × lots × contract size (USD for EURUSD)
- *  pip value     = lots × contract size × pip size                  (USD per pip; $10 per standard lot)
+ *  pips          = direction × (exit − entry) ÷ pip size            (0.0001; JPY-quoted pairs 0.01)
+ *  gross (quote) = direction × (exit − entry) × lots × contract size
+ *  pip value     = lots × contract size × pip size                  (in the quote currency)
  *  risk (quote)  = |entry − stop| × lots × contract size
  *
- * Conversion from the quote currency (USD) to the account currency:
- *  - account in USD: no conversion;
- *  - account in EUR: divide by the EURUSD price at close (the trade's own exit price);
- *  - any other currency: only with a USD→account rate you enter. Without one the
- *    money figures stay empty (enter the broker's P&L instead) — nothing is guessed.
+ * Conversion from the quote currency to the account currency — never fetched, never guessed:
+ *  - account = quote currency (EURUSD on a USD account): no conversion;
+ *  - account = base currency (USDJPY on a USD account, EURUSD on a EUR account):
+ *    divide by the trade's own price — the exit price for P&L, the stop price for risk;
+ *  - anything else (EURGBP on a USD account): only with a quote→account rate entered
+ *    on the trade. Without one the money figures stay empty with an issue saying so
+ *    (or enter the broker's P&L instead).
  */
 
 import type { Direction } from "../constants";
@@ -18,7 +23,29 @@ import { type CalcIssue, type CalcResult, dirSign, isNum, netPnl, plannedRR, rea
 
 export type ForexSpec = { baseCurrency: string; quoteCurrency: string; contractSize: number; pipSize: number };
 
+/** The seeded default pair. Other pairs come from their own instrument rows (see forexSpecFromInstrument). */
 export const EURUSD_SPEC: ForexSpec = { baseCurrency: "EUR", quoteCurrency: "USD", contractSize: 100_000, pipSize: 0.0001 };
+
+/** Standard pip size for a pair: 0.01 when the quote currency is JPY, else 0.0001. */
+export function defaultPipSize(quoteCurrency: string): number {
+  return quoteCurrency.toUpperCase() === "JPY" ? 0.01 : 0.0001;
+}
+
+/** A spec from an instrument row; a missing pip size falls back to the pair's standard one. */
+export function forexSpecFromInstrument(row: { baseAsset: string; quoteCurrency: string; contractSize: number; pipSize: number | null }): ForexSpec {
+  return {
+    baseCurrency: row.baseAsset.toUpperCase(),
+    quoteCurrency: row.quoteCurrency.toUpperCase(),
+    contractSize: row.contractSize,
+    pipSize: row.pipSize && row.pipSize > 0 ? row.pipSize : defaultPipSize(row.quoteCurrency),
+  };
+}
+
+/** Whether a trade on this pair needs a manually entered quote→account rate to value money figures. */
+export function needsQuoteRate(spec: Pick<ForexSpec, "baseCurrency" | "quoteCurrency">, accountCurrency: string): boolean {
+  const a = accountCurrency.toUpperCase();
+  return a !== spec.quoteCurrency.toUpperCase() && a !== spec.baseCurrency.toUpperCase();
+}
 
 /** Standard, mini and micro lots as fractions of a standard lot. */
 export const LOT_SIZES = { standard: 1, mini: 0.1, micro: 0.01 } as const;
@@ -47,8 +74,10 @@ export function quoteToAccount(
   manualRate?: number | null,
 ): { value: number; rate: number; method: string } | null {
   const account = accountCurrency.toUpperCase();
-  if (account === spec.quoteCurrency) return { value: round(amount), rate: 1, method: "none" };
-  if (account === spec.baseCurrency && isNum(price) && price > 0) {
+  const quote = spec.quoteCurrency.toUpperCase();
+  const baseCcy = spec.baseCurrency.toUpperCase();
+  if (account === quote) return { value: round(amount), rate: 1, method: "none" };
+  if (account === baseCcy && isNum(price) && price > 0) {
     return { value: round(amount / price), rate: round(1 / price, 10), method: `${spec.quoteCurrency}→${spec.baseCurrency} at the trade's price` };
   }
   if (isNum(manualRate) && manualRate > 0) return { value: round(amount * manualRate), rate: manualRate, method: "rate entered with the trade" };
@@ -67,7 +96,7 @@ export type ForexInput = {
   commission?: number | null;
   swap?: number | null;
   otherCosts?: number | null;
-  /** Quote (USD) → account currency, only needed for accounts in neither EUR nor USD. */
+  /** Quote → account currency rate, only needed when the account is in neither the base nor the quote currency. */
   quoteToAccountRate?: number | null;
   /** Broker-reported P&L before costs, in the account currency; overrides the calculation. */
   manualGross?: number | null;

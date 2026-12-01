@@ -2,7 +2,8 @@ import { describe, expect, it } from "vitest";
 import { parseCsv } from "@/lib/journal/import/csv";
 import { duplicateKey, findDuplicateIndices } from "@/lib/journal/import/duplicates";
 import { mapRows, parseFileDateTime, zonedTimeToUtc } from "@/lib/journal/import/mapping";
-import { autoMapPreset } from "@/lib/journal/import/presets";
+import { autoMapPreset, IMPORT_PRESETS, importFormatLabel } from "@/lib/journal/import/presets";
+import { resolveForexSymbol } from "@/lib/journal/import/symbols";
 
 describe("CSV parsing", () => {
   it("splits headers and rows, trimming header names", () => {
@@ -122,5 +123,56 @@ describe("duplicate detection", () => {
     expect(dup.has(0)).toBe(true); // already in the database
     expect(dup.has(1)).toBe(false); // first occurrence in this batch
     expect(dup.has(2)).toBe(true); // repeats row 1 within the batch
+  });
+});
+
+describe("Forex symbols matched to configured pairs", () => {
+  const configured = ["EURUSD", "GBPUSD", "USDJPY"];
+
+  it("matches exact symbols and common broker spellings, case-insensitively", () => {
+    expect(resolveForexSymbol("EURUSD", configured)).toBe("EURUSD");
+    expect(resolveForexSymbol("gbpusd", configured)).toBe("GBPUSD");
+    expect(resolveForexSymbol("EUR/USD", configured)).toBe("EURUSD");
+    expect(resolveForexSymbol("USDJPY.raw", configured)).toBe("USDJPY");
+    expect(resolveForexSymbol("GBPUSD-ECN", configured)).toBe("GBPUSD");
+    expect(resolveForexSymbol("EURUSDm", configured)).toBe("EURUSD");
+    expect(resolveForexSymbol("USDJPY+", configured)).toBe("USDJPY");
+  });
+
+  it("never matches a pair that isn't configured, or a different instrument that merely contains one", () => {
+    expect(resolveForexSymbol("AUDUSD", configured)).toBeNull();
+    expect(resolveForexSymbol("XAUUSD", configured)).toBeNull();
+    expect(resolveForexSymbol("EURUSDXYZ12", configured)).toBeNull();
+    expect(resolveForexSymbol("", configured)).toBeNull();
+    expect(resolveForexSymbol(null, configured)).toBeNull();
+  });
+
+  it("imports every configured pair from an MT4/MT5 file and lists the rest as skipped", () => {
+    const headers = ["Ticket", "Open Time", "Type", "Volume", "Symbol", "Price", "S / L", "T / P", "Close Time", "Price.1", "Commission", "Swap", "Profit"];
+    const preset = IMPORT_PRESETS.find((p) => p.id === "mt4_forex")!;
+    expect(preset.forexOnly).toBe(true);
+    const mapping = autoMapPreset("mt4_forex", headers);
+    const rows = [
+      ["1", "2026.03.20 09:00:00", "buy", "1.00", "EURUSD", "1.0850", "1.0830", "1.0900", "2026.03.20 10:00:00", "1.0875", "-7", "-1.5", "250"],
+      ["2", "2026.03.20 09:05:00", "sell", "0.50", "GBPUSD.raw", "1.2500", "", "", "2026.03.20 09:30:00", "1.2480", "-3.5", "0", "100"],
+      ["3", "2026.03.20 09:10:00", "buy", "0.20", "USDJPY", "150.00", "", "", "2026.03.20 11:00:00", "150.50", "0", "0", "66.45"],
+      ["4", "2026.03.20 09:15:00", "buy", "0.10", "XAUUSD", "2300.0", "", "", "2026.03.20 09:45:00", "2310.0", "0", "0", "100"],
+    ];
+    const result = mapRows(headers, rows, mapping, {
+      dateFormat: "ymd",
+      timeZone: "UTC",
+      resolveSymbol: (raw) => {
+        const symbol = resolveForexSymbol(raw, configured);
+        return symbol ? { ok: true, symbol } : { ok: false, reason: `Symbol "${raw}" is not one of your active Forex pairs.` };
+      },
+    });
+    expect(result.errors).toEqual([]);
+    expect(result.parsed.map((p) => p.symbol)).toEqual(["EURUSD", "GBPUSD", "USDJPY"]);
+    expect(result.skipped).toEqual([{ row: 4, reason: 'Symbol "XAUUSD" is not one of your active Forex pairs.' }]);
+  });
+
+  it("still reads the legacy MetaTrader preset id on old batches", () => {
+    expect(importFormatLabel("mt4_eurusd")).toBe("MetaTrader 4/5 history");
+    expect(autoMapPreset("mt4_eurusd", ["Ticket", "Volume"])).toEqual({ externalId: "Ticket", quantity: "Volume" });
   });
 });

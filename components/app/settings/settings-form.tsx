@@ -3,7 +3,7 @@
 import { useRouter } from "next/navigation";
 import { useState, useTransition } from "react";
 import { useToast } from "@/components/ui/toast";
-import { Button, Checkbox, Field, Input, Textarea } from "@/components/ui/ui";
+import { Button, Field, Input } from "@/components/ui/ui";
 import { saveSettingsAction } from "@/lib/journal/actions/settings";
 import type { JournalSettings } from "@/lib/journal/settings-schema";
 
@@ -34,24 +34,11 @@ export function SettingsForm({ settings }: { settings: JournalSettings }) {
 
   return (
     <div className="space-y-8">
-      <Checkbox
-        label="Publish the journal publicly"
-        description="Off: every public /journal route is a 404."
-        checked={form.publicEnabled}
-        onChange={(e) => set("publicEnabled", e.target.checked)}
-      />
-
       <div className="grid gap-5 sm:grid-cols-2">
-        <Field label="Title">
-          <Input value={form.title} onChange={(e) => set("title", e.target.value)} maxLength={120} />
-        </Field>
         <Field label="Reporting currency" hint="For the combined overview; 3-letter code.">
           <Input value={form.reportingCurrency} onChange={(e) => set("reportingCurrency", e.target.value.toUpperCase())} maxLength={3} className="max-w-28" />
         </Field>
       </div>
-      <Field label="Intro">
-        <Textarea value={form.intro} onChange={(e) => set("intro", e.target.value)} rows={3} maxLength={2000} />
-      </Field>
 
       <div className="grid gap-5 sm:grid-cols-3">
         <Field label="Time zone" hint="Calendars, weekday and hour-of-day figures.">
@@ -83,16 +70,6 @@ export function SettingsForm({ settings }: { settings: JournalSettings }) {
           ))}
         </div>
       </div>
-
-      <Checkbox
-        label="Show the combined Forex + Crypto overview"
-        checked={form.showCombined}
-        onChange={(e) => set("showCombined", e.target.checked)}
-      />
-
-      <Field label="Extra disclaimer" hint="Shown alongside the standard journal disclaimer on public pages.">
-        <Textarea value={form.disclaimer} onChange={(e) => set("disclaimer", e.target.value)} rows={3} maxLength={1000} />
-      </Field>
 
       <Button variant="primary" onClick={save} loading={saving}>
         Save settings

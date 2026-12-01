@@ -14,18 +14,22 @@ const schema = z.object({
   DATABASE_URL: z.string().min(1, "DATABASE_URL is required"),
   AUTH_SECRET: z.string().min(32, "AUTH_SECRET must be at least 32 characters"),
   NEXT_PUBLIC_SITE_URL: z.url().default("http://localhost:3000"),
-  STORAGE_DRIVER: z.enum(["local", "s3", "blob"]).default("local"),
-  BLOB_READ_WRITE_TOKEN: z.string().optional(),
-  BLOB_PUBLIC_URL: z.string().optional(),
+  /** local (development disk) or s3 (a private S3-compatible bucket). Media is never served from storage directly. */
+  STORAGE_DRIVER: z.enum(["local", "s3"]).default("local"),
   S3_ENDPOINT: z.string().optional(),
   S3_REGION: z.string().default("auto"),
   S3_BUCKET: z.string().optional(),
   S3_ACCESS_KEY_ID: z.string().optional(),
   S3_SECRET_ACCESS_KEY: z.string().optional(),
-  S3_PUBLIC_URL: z.string().optional(),
   LOCAL_DATA_DIR: z.string().optional(),
   /** scrypt hash of the owner access code (npm run access:set). When unset, the hash stored in the database is used. */
-  OWNER_ACCESS_CODE_HASH: z.string().optional(),
+  OWNER_ACCESS_CODE_HASH: z
+    .string()
+    .optional()
+    .refine(
+      (v) => !v || /^scrypt[.$]\d{1,2}[.$]\d{1,2}[.$]\d{1,2}[.$][A-Za-z0-9+/=]+[.$][A-Za-z0-9+/=]+$/.test(v.trim()),
+      "OWNER_ACCESS_CODE_HASH must be the value printed by npm run access:set",
+    ),
 });
 
 export type Env = z.infer<typeof schema>;

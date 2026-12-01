@@ -5,7 +5,7 @@ import { db, schema, type Database } from "@/db";
 import type { AssetClass, Direction, Publication, TradeStatus } from "../constants";
 import { isNum, round } from "../calc/common";
 import { calculateCrypto, feeFromRate, settlementToAccount, type CryptoSpec } from "../calc/crypto";
-import { calculateForex, EURUSD_SPEC, type ForexSpec } from "../calc/forex";
+import { calculateForex, forexSpecFromInstrument, type ForexSpec } from "../calc/forex";
 import { summarizeFills } from "../calc/fills";
 import { forexSession, zonedParts } from "../calc/time";
 import { JournalError, loadJournalSettings, uniqueSlug, type Tx } from "./common";
@@ -36,20 +36,43 @@ async function loadPhase(tx: AnyTx, phaseId: string | null | undefined, accountI
   return phase;
 }
 
+/** The seeded EURUSD pair, when it exists and is active (default for legacy callers that send no instrument). */
 export async function loadEurUsdInstrument(tx: AnyTx = db()) {
   const [row] = await tx
     .select()
     .from(schema.tjInstruments)
-    .where(and(eq(schema.tjInstruments.assetClass, "forex"), eq(schema.tjInstruments.active, true)))
+    .where(and(eq(schema.tjInstruments.assetClass, "forex"), eq(schema.tjInstruments.symbol, "EURUSD"), eq(schema.tjInstruments.active, true)))
     .limit(1);
   return row ?? null;
 }
 
-async function loadCryptoInstrument(tx: AnyTx, instrumentId: string) {
+/** The chosen Forex pair: must exist, be a forex instrument and be active. */
+export async function loadForexInstrument(tx: AnyTx, instrumentId: string | null | undefined, keepInactiveId?: string | null) {
+  if (!instrumentId) {
+    const fallback = await loadEurUsdInstrument(tx);
+    if (!fallback) throw new JournalError("Choose the Forex pair you traded.", "instrumentId");
+    return fallback;
+  }
+  const [row] = await tx.select().from(schema.tjInstruments).where(eq(schema.tjInstruments.id, instrumentId)).limit(1);
+  if (!row) throw new JournalError("That Forex pair no longer exists.", "instrumentId");
+  if (row.assetClass !== "forex") throw new JournalError("Choose a Forex pair, not a crypto instrument.", "instrumentId");
+  // An edit may keep a pair that has since been deactivated; new use of an inactive pair is refused.
+  if (!row.active && row.id !== keepInactiveId) throw new JournalError(`${row.symbol} is inactive. Reactivate it on the Instruments page first.`, "instrumentId");
+  return row;
+}
+
+async function currentInstrumentId(tx: AnyTx, tradeId: string | null): Promise<string | null> {
+  if (!tradeId) return null;
+  const [row] = await tx.select({ instrumentId: schema.tjTrades.instrumentId }).from(schema.tjTrades).where(eq(schema.tjTrades.id, tradeId)).limit(1);
+  if (!row) throw new JournalError("That trade no longer exists.");
+  return row.instrumentId;
+}
+
+async function loadCryptoInstrument(tx: AnyTx, instrumentId: string, keepInactiveId?: string | null) {
   const [row] = await tx.select().from(schema.tjInstruments).where(eq(schema.tjInstruments.id, instrumentId)).limit(1);
   if (!row) throw new JournalError("That instrument no longer exists.", "instrumentId");
   if (row.assetClass !== "crypto") throw new JournalError("Choose a crypto instrument.", "instrumentId");
-  if (!row.active) throw new JournalError("That instrument is inactive. Reactivate it on the Instruments page first.", "instrumentId");
+  if (!row.active && row.id !== keepInactiveId) throw new JournalError("That instrument is inactive. Reactivate it on the Instruments page first.", "instrumentId");
   return row;
 }
 
@@ -101,17 +124,11 @@ async function writeForexTrade(tx: Tx, existingId: string | null, input: ForexTr
 
   const account = await loadAccount(tx, input.accountId, "forex");
   await loadPhase(tx, input.phaseId, input.accountId);
-  const instrument = await loadEurUsdInstrument(tx);
-  if (!instrument) throw new JournalError("The EURUSD instrument is missing or inactive. Add it on the Instruments page first.", "entryPrice");
+  const instrument = await loadForexInstrument(tx, input.instrumentId, await currentInstrumentId(tx, existingId));
   await resolveStrategyAndTagLinks(tx, input.strategyIds, input.mistakeTagIds);
 
   const settings = await loadJournalSettings();
-  const spec: ForexSpec = {
-    baseCurrency: instrument.baseAsset || EURUSD_SPEC.baseCurrency,
-    quoteCurrency: instrument.quoteCurrency || EURUSD_SPEC.quoteCurrency,
-    contractSize: instrument.contractSize || EURUSD_SPEC.contractSize,
-    pipSize: instrument.pipSize || EURUSD_SPEC.pipSize,
-  };
+  const spec: ForexSpec = forexSpecFromInstrument(instrument);
 
   let entry = input.entryPrice;
   let exit = input.exitPrice ?? null;
@@ -195,6 +212,7 @@ async function writeForexTrade(tx: Tx, existingId: string | null, input: ForexTr
     emotionAfter: input.emotionAfter,
     executionRating: input.executionRating ?? null,
     disciplineRating: input.disciplineRating ?? null,
+    thesis: input.thesis,
     entryReason: input.entryReason,
     exitReason: input.exitReason,
     notes: input.notes,
@@ -285,7 +303,7 @@ async function writeCryptoTrade(tx: Tx, existingId: string | null, input: Crypto
 
   const account = await loadAccount(tx, input.accountId, "crypto");
   await loadPhase(tx, input.phaseId, input.accountId);
-  const instrument = await loadCryptoInstrument(tx, input.instrumentId);
+  const instrument = await loadCryptoInstrument(tx, input.instrumentId, await currentInstrumentId(tx, existingId));
   await resolveStrategyAndTagLinks(tx, input.strategyIds, input.mistakeTagIds);
 
   const settings = await loadJournalSettings();
@@ -388,6 +406,7 @@ async function writeCryptoTrade(tx: Tx, existingId: string | null, input: Crypto
     emotionAfter: input.emotionAfter,
     executionRating: input.executionRating ?? null,
     disciplineRating: input.disciplineRating ?? null,
+    thesis: input.thesis,
     entryReason: input.entryReason,
     exitReason: input.exitReason,
     notes: input.notes,
@@ -556,7 +575,8 @@ export async function getTradeDetail(id: string): Promise<TradeDetail | null> {
 }
 
 export type TradeListFilter = {
-  assetClass: AssetClass;
+  /** Omit for the combined Forex + Crypto history. */
+  assetClass?: AssetClass;
   accountId?: string;
   phaseId?: string;
   direction?: Direction;
@@ -569,7 +589,7 @@ export type TradeListFilter = {
   strategyId?: string;
   tagId?: string;
   q?: string;
-  sort?: "date" | "net" | "r";
+  sort?: "date" | "net" | "r" | "instrument" | "account";
   sortDir?: "asc" | "desc";
   page?: number;
   pageSize?: number;
@@ -578,20 +598,36 @@ export type TradeListFilter = {
 export type TradeListRow = {
   id: string;
   slug: string;
+  assetClass: AssetClass;
   tradeDate: string;
   openedAt: Date;
   closedAt: Date | null;
   direction: Direction;
   status: TradeStatus;
   publication: Publication;
+  accountId: string;
   accountNickname: string;
   phaseName: string | null;
+  instrumentId: string;
   instrumentSymbol: string;
   marketType: string;
+  pricePrecision: number;
   currency: string;
+  entryPrice: number;
+  exitPrice: number | null;
+  stopLoss: number | null;
+  takeProfit: number | null;
+  quantity: number;
+  initialRisk: number | null;
+  plannedRr: number | null;
   netPnl: number | null;
   realizedR: number | null;
   riskPct: number | null;
+  session: string | null;
+  timeframe: string;
+  entryModel: string;
+  thesis: string;
+  lesson: string;
 };
 
 export type TradeListResult = {
@@ -605,7 +641,8 @@ export type TradeListResult = {
 
 function buildTradeWhere(filter: TradeListFilter): SQL[] {
   const t = schema.tjTrades;
-  const where: SQL[] = [eq(t.assetClass, filter.assetClass)];
+  const where: SQL[] = [];
+  if (filter.assetClass) where.push(eq(t.assetClass, filter.assetClass));
   if (filter.accountId) where.push(eq(t.accountId, filter.accountId));
   if (filter.phaseId) where.push(eq(t.phaseId, filter.phaseId));
   if (filter.direction) where.push(eq(t.direction, filter.direction));
@@ -616,8 +653,8 @@ function buildTradeWhere(filter: TradeListFilter): SQL[] {
   if (filter.from) where.push(gte(t.tradeDate, filter.from));
   if (filter.to) where.push(lte(t.tradeDate, filter.to));
   if (filter.q) {
-    const term = `%${filter.q}%`;
-    where.push(or(ilike(t.notes, term), ilike(t.lesson, term), ilike(t.entryReason, term), ilike(t.exitReason, term))!);
+    const term = `%${filter.q.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
+    where.push(or(ilike(t.notes, term), ilike(t.lesson, term), ilike(t.thesis, term), ilike(t.entryReason, term), ilike(t.exitReason, term), ilike(t.entryModel, term))!);
   }
   if (filter.strategyId) {
     where.push(
@@ -636,50 +673,77 @@ function buildTradeWhere(filter: TradeListFilter): SQL[] {
 export async function listTrades(filter: TradeListFilter): Promise<TradeListResult> {
   const t = schema.tjTrades;
   const where = buildTradeWhere(filter);
+  const whereSql = where.length ? and(...where) : undefined;
   const page = Math.max(1, filter.page ?? 1);
-  const pageSize = filter.pageSize ?? 50;
+  const pageSize = Math.min(200, Math.max(1, filter.pageSize ?? 50));
 
-  const sortCol = filter.sort === "net" ? t.netPnl : filter.sort === "r" ? t.realizedR : t.tradeDate;
+  const sortCol =
+    filter.sort === "net"
+      ? t.netPnl
+      : filter.sort === "r"
+        ? t.realizedR
+        : filter.sort === "instrument"
+          ? schema.tjInstruments.symbol
+          : filter.sort === "account"
+            ? schema.tjAccounts.nickname
+            : t.tradeDate;
   const order = filter.sortDir === "asc" ? asc(sortCol) : desc(sortCol);
 
   const query = db()
     .select({
       id: t.id,
       slug: t.slug,
+      assetClass: t.assetClass,
       tradeDate: t.tradeDate,
       openedAt: t.openedAt,
       closedAt: t.closedAt,
       direction: t.direction,
       status: t.status,
       publication: t.publication,
+      accountId: t.accountId,
       accountNickname: schema.tjAccounts.nickname,
       phaseName: schema.tjAccountPhases.name,
+      instrumentId: t.instrumentId,
       instrumentSymbol: schema.tjInstruments.symbol,
       marketType: schema.tjInstruments.marketType,
+      pricePrecision: schema.tjInstruments.pricePrecision,
       currency: t.currency,
+      entryPrice: t.entryPrice,
+      exitPrice: t.exitPrice,
+      stopLoss: t.stopLoss,
+      takeProfit: t.takeProfit,
+      quantity: t.quantity,
+      initialRisk: t.initialRisk,
+      plannedRr: t.plannedRr,
       netPnl: t.netPnl,
       realizedR: t.realizedR,
       riskPct: t.riskPct,
+      session: t.session,
+      timeframe: t.timeframe,
+      entryModel: t.entryModel,
+      thesis: t.thesis,
+      lesson: t.lesson,
     })
     .from(t)
     .innerJoin(schema.tjAccounts, eq(schema.tjAccounts.id, t.accountId))
     .innerJoin(schema.tjInstruments, eq(schema.tjInstruments.id, t.instrumentId))
     .leftJoin(schema.tjAccountPhases, eq(schema.tjAccountPhases.id, t.phaseId))
-    .where(and(...where))
-    .orderBy(order, desc(t.openedAt))
+    .where(whereSql)
+    .orderBy(order, desc(t.openedAt), desc(t.id))
     .limit(pageSize)
     .offset((page - 1) * pageSize);
 
-  const [items, countRows, totalsRows] = await Promise.all([
+  const [items, totalsRows] = await Promise.all([
     query,
-    db().select({ id: t.id }).from(t).innerJoin(schema.tjInstruments, eq(schema.tjInstruments.id, t.instrumentId)).where(and(...where)),
     db()
       .select({ currency: t.currency, net: t.netPnl, r: t.realizedR })
       .from(t)
+      .innerJoin(schema.tjAccounts, eq(schema.tjAccounts.id, t.accountId))
       .innerJoin(schema.tjInstruments, eq(schema.tjInstruments.id, t.instrumentId))
-      .where(and(...where)),
+      .where(whereSql),
   ]);
 
+  // Totals are kept per currency: money in different currencies is never added together.
   const netByCurrency: Record<string, number> = {};
   let totalR = 0;
   let rCount = 0;
@@ -691,7 +755,7 @@ export async function listTrades(filter: TradeListFilter): Promise<TradeListResu
     }
   }
 
-  const total = countRows.length;
+  const total = totalsRows.length;
   return {
     items: items as TradeListRow[],
     total,
@@ -700,4 +764,65 @@ export async function listTrades(filter: TradeListFilter): Promise<TradeListResu
     pages: Math.max(1, Math.ceil(total / pageSize)),
     totals: { count: total, netByCurrency, totalR: rCount ? totalR : null },
   };
+}
+
+/** Strategy and mistake-tag names per trade, for list rows and detail views. */
+export async function loadTradeLabels(tradeIds: string[]): Promise<Record<string, { strategies: string[]; mistakes: string[] }>> {
+  const out: Record<string, { strategies: string[]; mistakes: string[] }> = {};
+  if (!tradeIds.length) return out;
+  for (const id of tradeIds) out[id] = { strategies: [], mistakes: [] };
+  const [strategies, tags] = await Promise.all([
+    db()
+      .select({ tradeId: schema.tjTradeStrategies.tradeId, name: schema.tjStrategies.name })
+      .from(schema.tjTradeStrategies)
+      .innerJoin(schema.tjStrategies, eq(schema.tjStrategies.id, schema.tjTradeStrategies.strategyId))
+      .where(inArray(schema.tjTradeStrategies.tradeId, tradeIds))
+      .orderBy(asc(schema.tjStrategies.name)),
+    db()
+      .select({ tradeId: schema.tjTradeTags.tradeId, name: schema.tjTags.name })
+      .from(schema.tjTradeTags)
+      .innerJoin(schema.tjTags, eq(schema.tjTags.id, schema.tjTradeTags.tagId))
+      .where(inArray(schema.tjTradeTags.tradeId, tradeIds))
+      .orderBy(asc(schema.tjTags.name)),
+  ]);
+  for (const s of strategies) out[s.tradeId]?.strategies.push(s.name);
+  for (const t of tags) out[t.tradeId]?.mistakes.push(t.name);
+  return out;
+}
+
+export type TradeView = TradeDetail & {
+  instrument: typeof schema.tjInstruments.$inferSelect;
+  account: { id: string; nickname: string; currency: string; firmName: string | null };
+  phaseName: string | null;
+  strategies: { id: string; name: string; kind: string }[];
+  mistakes: { id: string; name: string }[];
+};
+
+/** Everything the read view of one trade shows. */
+export async function getTradeView(id: string): Promise<TradeView | null> {
+  const detail = await getTradeDetail(id);
+  if (!detail) return null;
+  const t = detail.trade;
+  const [[instrument], [account], phaseRows, strategies, mistakes] = await Promise.all([
+    db().select().from(schema.tjInstruments).where(eq(schema.tjInstruments.id, t.instrumentId)).limit(1),
+    db()
+      .select({ id: schema.tjAccounts.id, nickname: schema.tjAccounts.nickname, currency: schema.tjAccounts.currency, firmName: schema.tjPropFirms.name })
+      .from(schema.tjAccounts)
+      .leftJoin(schema.tjPropFirms, eq(schema.tjPropFirms.id, schema.tjAccounts.firmId))
+      .where(eq(schema.tjAccounts.id, t.accountId))
+      .limit(1),
+    t.phaseId ? db().select({ name: schema.tjAccountPhases.name }).from(schema.tjAccountPhases).where(eq(schema.tjAccountPhases.id, t.phaseId)).limit(1) : Promise.resolve([]),
+    detail.strategyIds.length
+      ? db()
+          .select({ id: schema.tjStrategies.id, name: schema.tjStrategies.name, kind: schema.tjStrategies.kind })
+          .from(schema.tjStrategies)
+          .where(inArray(schema.tjStrategies.id, detail.strategyIds))
+          .orderBy(asc(schema.tjStrategies.name))
+      : Promise.resolve([]),
+    detail.mistakeTagIds.length
+      ? db().select({ id: schema.tjTags.id, name: schema.tjTags.name }).from(schema.tjTags).where(inArray(schema.tjTags.id, detail.mistakeTagIds)).orderBy(asc(schema.tjTags.name))
+      : Promise.resolve([]),
+  ]);
+  if (!instrument || !account) return null;
+  return { ...detail, instrument, account, phaseName: phaseRows[0]?.name ?? null, strategies, mistakes };
 }

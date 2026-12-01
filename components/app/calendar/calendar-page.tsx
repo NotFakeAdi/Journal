@@ -7,7 +7,7 @@ import { loadDayDetail, loadCalendarMonth, type CalendarFilter } from "@/lib/jou
 import { loadFilterOptions } from "@/lib/journal/server/analytics";
 import { JournalFilterBar } from "../analytics/filter-bar";
 
-export type CalendarSearchParams = { year?: string; month?: string; accountId?: string; firmId?: string; phaseId?: string; day?: string };
+export type CalendarSearchParams = { year?: string; month?: string; accountId?: string; firmId?: string; phaseId?: string; day?: string; view?: string };
 
 function cellTone(net: number, trades: number): string {
   if (trades === 0) return "text-muted";
@@ -41,7 +41,7 @@ export async function CalendarPageBody({ assetClass, searchParams, basePath }: {
         action={basePath}
         options={options}
         values={{ accountId: filter.accountId, firmId: filter.firmId, phaseId: filter.phaseId }}
-        hidden={{ year: String(year), month: String(month) }}
+        hidden={{ year: String(year), month: String(month), view: searchParams.view }}
       />
 
       <div className="flex items-center justify-between">

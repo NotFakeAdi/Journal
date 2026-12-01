@@ -1,14 +1,14 @@
 import "server-only";
-import { and, eq, gte, lte } from "drizzle-orm";
+import { and, asc, eq, gte, inArray, lte } from "drizzle-orm";
 import { db, schema } from "@/db";
 import type { AssetClass } from "../constants";
 
 /**
  * Export data layer: raw rows (not the statistics-shaped trade facts) so a
  * CSV/JSON export is a complete record, including fields that never appear
- * in an aggregate. Route handlers under
- * app/admin/(cms)/trading-journal/export/ check the admin session
- * themselves, then call these and format the response.
+ * in an aggregate. Route handlers under app/(app)/export/ check the owner
+ * session themselves (requireOwner), then call these and format the response.
+ * The full backup is restorable with lib/journal/server/restore.ts.
  */
 
 export type ExportFilter = { assetClass?: AssetClass; accountId?: string; from?: string; to?: string };
@@ -30,7 +30,6 @@ export async function exportTrades(filter: ExportFilter = {}): Promise<Record<st
       instrumentSymbol: schema.tjInstruments.symbol,
       direction: t.direction,
       status: t.status,
-      publication: t.publication,
       tradeDate: t.tradeDate,
       openedAt: t.openedAt,
       closedAt: t.closedAt,
@@ -50,27 +49,63 @@ export async function exportTrades(filter: ExportFilter = {}): Promise<Record<st
       riskPct: t.riskPct,
       plannedRr: t.plannedRr,
       realizedR: t.realizedR,
+      pips: schema.tjForexDetails.pips,
+      pipValue: schema.tjForexDetails.pipValue,
+      leverage: schema.tjCryptoDetails.leverage,
+      marginUsed: schema.tjCryptoDetails.marginUsed,
       session: t.session,
       timeframe: t.timeframe,
+      marketBias: t.marketBias,
+      entryModel: t.entryModel,
       planFollowed: t.planFollowed,
       followedRules: t.followedRules,
       emotionBefore: t.emotionBefore,
       emotionDuring: t.emotionDuring,
       emotionAfter: t.emotionAfter,
+      executionRating: t.executionRating,
+      disciplineRating: t.disciplineRating,
+      mae: t.mae,
+      mfe: t.mfe,
+      thesis: t.thesis,
       entryReason: t.entryReason,
       exitReason: t.exitReason,
       notes: t.notes,
       lesson: t.lesson,
+      privateNotes: t.privateNotes,
       externalId: t.externalId,
       createdAt: t.createdAt,
     })
     .from(t)
     .innerJoin(schema.tjAccounts, eq(schema.tjAccounts.id, t.accountId))
     .innerJoin(schema.tjInstruments, eq(schema.tjInstruments.id, t.instrumentId))
+    .leftJoin(schema.tjForexDetails, eq(schema.tjForexDetails.tradeId, t.id))
+    .leftJoin(schema.tjCryptoDetails, eq(schema.tjCryptoDetails.tradeId, t.id))
     .where(where.length ? and(...where) : undefined)
-    .orderBy(t.tradeDate);
+    .orderBy(asc(t.tradeDate), asc(t.openedAt));
 
-  return rows.map(serializeDates);
+  // Strategy and mistake names, joined per trade ("; "-separated).
+  const ids = rows.map((r) => r.id);
+  const strategies = new Map<string, string[]>();
+  const mistakes = new Map<string, string[]>();
+  for (let i = 0; i < ids.length; i += 1000) {
+    const chunk = ids.slice(i, i + 1000);
+    const [s, m] = await Promise.all([
+      db()
+        .select({ tradeId: schema.tjTradeStrategies.tradeId, name: schema.tjStrategies.name })
+        .from(schema.tjTradeStrategies)
+        .innerJoin(schema.tjStrategies, eq(schema.tjStrategies.id, schema.tjTradeStrategies.strategyId))
+        .where(inArray(schema.tjTradeStrategies.tradeId, chunk)),
+      db()
+        .select({ tradeId: schema.tjTradeTags.tradeId, name: schema.tjTags.name })
+        .from(schema.tjTradeTags)
+        .innerJoin(schema.tjTags, eq(schema.tjTags.id, schema.tjTradeTags.tagId))
+        .where(inArray(schema.tjTradeTags.tradeId, chunk)),
+    ]);
+    for (const r of s) strategies.set(r.tradeId, [...(strategies.get(r.tradeId) ?? []), r.name]);
+    for (const r of m) mistakes.set(r.tradeId, [...(mistakes.get(r.tradeId) ?? []), r.name]);
+  }
+
+  return rows.map((r) => serializeDates({ ...r, strategies: (strategies.get(r.id) ?? []).sort().join("; "), mistakes: (mistakes.get(r.id) ?? []).sort().join("; ") }));
 }
 
 export async function exportDailyJournals(assetClass?: AssetClass): Promise<Record<string, unknown>[]> {
@@ -82,12 +117,64 @@ export async function exportDailyJournals(assetClass?: AssetClass): Promise<Reco
   return rows.map(serializeDates);
 }
 
+/** One row per account (with its firm and current phase), for a spreadsheet overview. */
+export async function exportAccounts(): Promise<Record<string, unknown>[]> {
+  const a = schema.tjAccounts;
+  const rows = await db()
+    .select({
+      id: a.id,
+      nickname: a.nickname,
+      assetClass: a.assetClass,
+      firm: schema.tjPropFirms.name,
+      accountKind: a.accountKind,
+      challengeType: a.challengeType,
+      platform: a.platform,
+      status: a.status,
+      currency: a.currency,
+      accountSize: a.accountSize,
+      startingBalance: a.startingBalance,
+      recordedBalance: a.recordedBalance,
+      recordedEquity: a.recordedEquity,
+      recordedAt: a.recordedAt,
+      purchaseDate: a.purchaseDate,
+      purchaseFee: a.purchaseFee,
+      purchaseCurrency: a.purchaseCurrency,
+      timezone: a.timezone,
+      dailyResetTime: a.dailyResetTime,
+      notes: a.notes,
+      createdAt: a.createdAt,
+    })
+    .from(a)
+    .leftJoin(schema.tjPropFirms, eq(schema.tjPropFirms.id, a.firmId))
+    .orderBy(asc(a.nickname));
+  const phases = await db()
+    .select({ accountId: schema.tjAccountPhases.accountId, name: schema.tjAccountPhases.name, status: schema.tjAccountPhases.status, position: schema.tjAccountPhases.position })
+    .from(schema.tjAccountPhases)
+    .orderBy(asc(schema.tjAccountPhases.position));
+  return rows.map((r) => {
+    const own = phases.filter((p) => p.accountId === r.id);
+    const current = own.find((p) => p.status === "active") ?? own.at(-1);
+    return serializeDates({ ...r, phases: own.map((p) => `${p.name} (${p.status})`).join("; "), currentPhase: current?.name ?? "" });
+  });
+}
+
 export async function exportTransactions(): Promise<Record<string, unknown>[]> {
   const rows = await db().select().from(schema.tjTransactions).orderBy(schema.tjTransactions.occurredOn);
   return rows.map(serializeDates);
 }
 
-const BACKUP_TABLES = {
+/** Identifies a Journal backup file; bump the version whenever its shape changes. */
+export const BACKUP_FORMAT = "journal-backup";
+export const BACKUP_VERSION = 2;
+
+/**
+ * Every table a backup carries, in an order where each table comes after the
+ * tables it references (the order restore inserts them in). Owner secrets,
+ * sessions, access attempts, shares and the activity log are never included.
+ * `media` holds image metadata (the files themselves stay in storage).
+ */
+export const BACKUP_TABLES = {
+  media: schema.media,
   tjPropFirms: schema.tjPropFirms,
   tjInstruments: schema.tjInstruments,
   tjRuleTemplates: schema.tjRuleTemplates,
@@ -111,6 +198,33 @@ const BACKUP_TABLES = {
   tjSettings: schema.tjSettings,
 } as const;
 
+export type BackupTableName = keyof typeof BACKUP_TABLES;
+
+export const BACKUP_TABLE_LABELS: Record<BackupTableName, string> = {
+  media: "Image records",
+  tjPropFirms: "Prop firms",
+  tjInstruments: "Instruments",
+  tjRuleTemplates: "Rule templates",
+  tjAccounts: "Accounts",
+  tjAccountPhases: "Account phases",
+  tjAccountSnapshots: "Balance snapshots",
+  tjTransactions: "Transactions",
+  tjStrategies: "Strategies & setups",
+  tjTags: "Tags",
+  tjImportBatches: "Import batches",
+  tjTrades: "Trades",
+  tjForexDetails: "Forex trade details",
+  tjCryptoDetails: "Crypto trade details",
+  tjTradeExecutions: "Partial fills",
+  tjTradeMedia: "Trade screenshots",
+  tjTradeStrategies: "Trade strategy links",
+  tjTradeTags: "Trade tag links",
+  tjDailyJournals: "Daily journals",
+  tjReviews: "Reviews",
+  tjFxRates: "FX rates",
+  tjSettings: "Settings",
+};
+
 export async function exportFullBackup(): Promise<Record<string, unknown[]>> {
   const out: Record<string, unknown[]> = {};
   for (const [name, table] of Object.entries(BACKUP_TABLES)) {
@@ -118,6 +232,13 @@ export async function exportFullBackup(): Promise<Record<string, unknown[]>> {
     out[name] = rows.map((r: Record<string, unknown>) => serializeDates(r));
   }
   return out;
+}
+
+export type BackupDocument = { format: typeof BACKUP_FORMAT; version: number; exportedAt: string; tables: Record<string, unknown[]> };
+
+/** The complete, restorable backup document. */
+export async function buildBackup(): Promise<BackupDocument> {
+  return { format: BACKUP_FORMAT, version: BACKUP_VERSION, exportedAt: new Date().toISOString(), tables: await exportFullBackup() };
 }
 
 function serializeDates(row: Record<string, unknown>): Record<string, unknown> {

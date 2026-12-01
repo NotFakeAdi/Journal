@@ -9,6 +9,7 @@
 import type { TradeMediaKind, FOREX_SESSIONS } from "@/lib/journal/constants";
 
 export type TradeMediaRow = { mediaId: string; kind: TradeMediaKind; caption: string; position: number };
+/** `executedAt` (like the form's openedAt/closedAt) is an ISO instant; see isoToLocalInput. */
 export type FillRow = { side: "entry" | "exit"; executedAt: string; price: string; quantity: string; fee: string; note: string };
 
 export type TradeFormInitial = {
@@ -44,6 +45,7 @@ export type TradeFormInitial = {
   executionRating: string;
   disciplineRating: string;
   mistakeTagIds: string[];
+  thesis: string;
   entryReason: string;
   exitReason: string;
   notes: string;
@@ -69,7 +71,7 @@ export type TradeFormInitial = {
   settlementToAccountRate: string;
 };
 
-export function blankTradeForm(accountId = ""): TradeFormInitial {
+export function blankTradeForm(accountId = "", instrumentId = ""): TradeFormInitial {
   return {
     accountId,
     phaseId: "",
@@ -102,6 +104,7 @@ export function blankTradeForm(accountId = ""): TradeFormInitial {
     executionRating: "",
     disciplineRating: "",
     mistakeTagIds: [],
+    thesis: "",
     entryReason: "",
     exitReason: "",
     notes: "",
@@ -114,7 +117,7 @@ export function blankTradeForm(accountId = ""): TradeFormInitial {
     session: "auto",
     swap: "",
     quoteToAccountRate: "",
-    instrumentId: "",
+    instrumentId,
     contractSize: "",
     leverage: "",
     liquidationPrice: "",
@@ -129,12 +132,27 @@ export function blankTradeForm(accountId = ""): TradeFormInitial {
 }
 
 const n2s = (v: number | null | undefined): string => (v === null || v === undefined ? "" : String(v));
-const dt2s = (v: Date | null | undefined): string => (v ? toLocalInput(v) : "");
+/**
+ * Times travel as ISO instants (UTC). The form shows them in the browser's own
+ * time zone (isoToLocalInput) only after hydration, so a server in another zone
+ * can never shift a trade's times on edit.
+ */
+const dt2s = (v: Date | null | undefined): string => (v ? v.toISOString() : "");
 
-/** `Date` → the value a `datetime-local` input expects, in the server's local time. */
-function toLocalInput(d: Date): string {
+/** ISO instant → the value a `datetime-local` input expects, in this browser's time zone. */
+export function isoToLocalInput(iso: string): string {
+  if (!iso) return "";
+  const d = new Date(iso);
+  if (!Number.isFinite(d.getTime())) return "";
   const pad = (n: number) => String(n).padStart(2, "0");
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+/** A `datetime-local` value (browser time zone) → ISO instant, or "" when incomplete. */
+export function localInputToIso(local: string): string {
+  if (!local) return "";
+  const d = new Date(local);
+  return Number.isFinite(d.getTime()) ? d.toISOString() : "";
 }
 
 /** Builds form state from a persisted trade (server/trades.ts `TradeDetail`). Kept loosely typed to avoid importing server-only schema types here. */
@@ -182,6 +200,7 @@ export function tradeDetailToFormInitial(detail: {
     emotionAfter: string;
     executionRating: number | null;
     disciplineRating: number | null;
+    thesis?: string;
     entryReason: string;
     exitReason: string;
     notes: string;
@@ -228,6 +247,7 @@ export function tradeDetailToFormInitial(detail: {
     executionRating: n2s(t.executionRating),
     disciplineRating: n2s(t.disciplineRating),
     mistakeTagIds: detail.mistakeTagIds,
+    thesis: t.thesis ?? "",
     entryReason: t.entryReason,
     exitReason: t.exitReason,
     notes: t.notes,

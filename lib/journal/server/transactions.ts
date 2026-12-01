@@ -1,7 +1,7 @@
 import "server-only";
 import { and, desc, eq, gte, lte, type SQL } from "drizzle-orm";
 import { db, schema } from "@/db";
-import { publicMediaUrl } from "@/lib/storage";
+import { mediaUrl } from "@/lib/media/url";
 import { economics, type Economics } from "../calc/economics";
 import { convertTotals, type Converted } from "../calc/fx";
 import type { TransactionKind } from "../constants";
@@ -97,7 +97,7 @@ function toRow(row: TransactionJoinRow): TransactionRow {
   return {
     ...row,
     kind: row.kind as TransactionKind,
-    receiptUrl: row.receiptKey ? publicMediaUrl(row.receiptKey) : null,
+    receiptUrl: row.receiptKey && row.receiptId ? mediaUrl(row.receiptId) : null,
     createdAt: row.createdAt.toISOString(),
   };
 }

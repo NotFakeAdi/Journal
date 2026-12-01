@@ -6,8 +6,11 @@ import { Section } from "@/components/ui/section";
 import { Bone, PanelSkeleton, StatStripSkeleton } from "@/components/ui/skeletons";
 import { Stat, StatStrip } from "@/components/ui/stat";
 import { Badge, EmptyState, Notice, PageHeader, Panel } from "@/components/ui/ui";
+import { RuleProgress } from "@/components/journal/RuleProgress";
+import { EquityCurveChart } from "@/components/app/analytics/charts";
 import { ASSET_CLASS_LABELS } from "@/lib/journal/constants";
-import { loadJournalOverview } from "@/lib/journal/server/analytics";
+import { loadDivisionDashboard, loadJournalOverview, type DivisionDashboard } from "@/lib/journal/server/analytics";
+import { getAccountDetail, listAccountsWithStats } from "@/lib/journal/server/accounts";
 import { requireOwnerPage } from "@/lib/auth/dal";
 
 export const metadata: Metadata = { title: "Trading journal" };
@@ -38,7 +41,13 @@ function OverviewSkeleton() {
 
 async function Content() {
   await requireOwnerPage();
-  const overview = await loadJournalOverview();
+  const today = new Date().toISOString().slice(0, 10);
+  const [overview, forexDash, cryptoDash, activeAccounts] = await Promise.all([
+    loadJournalOverview(),
+    loadDivisionDashboard("forex"),
+    loadDivisionDashboard("crypto"),
+    listAccountsWithStats({ status: "active" }),
+  ]);
 
   if (overview.isEmpty) {
     return (
@@ -60,13 +69,92 @@ async function Content() {
   }
 
   const statusTotal = overview.accountCounts.reduce((s, c) => s + c.count, 0);
+  const accountCards = await Promise.all(
+    activeAccounts.slice(0, 8).map(async (a) => ({ account: a, detail: await getAccountDetail(a.id) })),
+  );
 
   return (
     <div className="space-y-10">
+      <div className="flex flex-wrap gap-2">
+        <Link href="/forex/trades/new" className="border border-ink bg-ink px-3 py-1.5 text-sm text-paper hover:bg-ink-2">
+          New Forex trade
+        </Link>
+        <Link href="/crypto/trades/new" className="border border-ink bg-ink px-3 py-1.5 text-sm text-paper hover:bg-ink-2">
+          New Crypto trade
+        </Link>
+        <Link href={`/daily/forex/${today}`} className="border border-ink px-3 py-1.5 text-sm hover:bg-paper-2">
+          Today&apos;s Forex journal
+        </Link>
+        <Link href={`/daily/crypto/${today}`} className="border border-ink px-3 py-1.5 text-sm hover:bg-paper-2">
+          Today&apos;s Crypto journal
+        </Link>
+        <Link href="/reviews/new" className="border border-ink px-3 py-1.5 text-sm hover:bg-paper-2">
+          This week&apos;s review
+        </Link>
+      </div>
+
       <div className="grid gap-8 lg:grid-cols-2">
         <DivisionCard label={ASSET_CLASS_LABELS.forex} href="/forex" summary={overview.forex.summary} trades={overview.forex.trades} />
         <DivisionCard label={ASSET_CLASS_LABELS.crypto} href="/crypto" summary={overview.crypto.summary} trades={overview.crypto.trades} />
       </div>
+
+      <Section title="Today &amp; this week, at a glance">
+        <div className="grid gap-6 sm:grid-cols-2">
+          <GlanceCard label={ASSET_CLASS_LABELS.forex} dashboard={forexDash} />
+          <GlanceCard label={ASSET_CLASS_LABELS.crypto} dashboard={cryptoDash} />
+        </div>
+      </Section>
+
+      <Section title="Equity curve (last 90 days)">
+        <div className="grid gap-8 lg:grid-cols-2">
+          {([forexDash, cryptoDash] as const).map((d) => (
+            <div key={d.assetClass}>
+              <p className="label mb-2 text-muted">{ASSET_CLASS_LABELS[d.assetClass]}</p>
+              {d.equityCurve.length ? (
+                d.equityCurve.map((c) => (
+                  <div key={c.currency} className="mb-4">
+                    <EquityCurveChart points={last90Days(c.points)} currency={c.currency} />
+                  </div>
+                ))
+              ) : (
+                <p className="text-sm text-muted">No closed trades yet.</p>
+              )}
+            </div>
+          ))}
+        </div>
+      </Section>
+
+      <Section title="Active accounts" description="Rule checks are estimates from closed trades and the readings you enter — intraday floating P&L isn't seen." action={<Link href="/accounts" className="hover:underline hover:underline-offset-4">Manage →</Link>}>
+        {accountCards.length ? (
+          <div className="space-y-6">
+            {accountCards.map(({ account: a, detail }) => (
+              <div key={a.id} className="border border-rule-soft p-4">
+                <div className="mb-3 flex items-center justify-between gap-3">
+                  <div className="flex items-center gap-2">
+                    <Link href={`/accounts/${a.id}`} className="voice-title text-ink hover:underline">
+                      {a.nickname}
+                    </Link>
+                    <Badge tone="neutral">{a.assetClass}</Badge>
+                    {a.firmName ? <span className="meta text-muted">{a.firmName}</span> : null}
+                  </div>
+                  {a.currentPhaseName ? <span className="meta">{a.currentPhaseName}</span> : null}
+                </div>
+                {detail?.currentPhaseEvaluation ? (
+                  detail.currentPhaseEvaluation.checks.length ? (
+                    <RuleProgress evaluation={detail.currentPhaseEvaluation} />
+                  ) : (
+                    <p className="text-sm text-muted">No rules set for the current phase.</p>
+                  )
+                ) : (
+                  <p className="text-sm text-muted">No active phase.</p>
+                )}
+              </div>
+            ))}
+          </div>
+        ) : (
+          <p className="text-sm text-muted">No active accounts.</p>
+        )}
+      </Section>
 
       <Section title="Combined overview" description="R is comparable across divisions; money is converted only where a manual rate exists.">
         <StatStrip cols={4}>
@@ -155,6 +243,44 @@ async function Content() {
           <p className="text-sm text-muted">No trades yet.</p>
         )}
       </Section>
+    </div>
+  );
+}
+
+function last90Days<T extends { at: string }>(points: T[]): T[] {
+  const cutoff = Date.now() - 90 * 86_400_000;
+  const kept = points.filter((p) => new Date(p.at).getTime() >= cutoff);
+  return kept.length ? kept : points.slice(-1);
+}
+
+function GlanceCard({ label, dashboard }: { label: string; dashboard: DivisionDashboard }) {
+  return (
+    <div className="border border-rule-soft p-4">
+      <p className="label mb-3 text-muted">{label}</p>
+      <div className="grid grid-cols-2 gap-4 text-sm">
+        <div>
+          <p className="meta">Today</p>
+          <p className="mt-1 font-mono tabular text-ink">
+            {dashboard.todayR.trades} trade{dashboard.todayR.trades === 1 ? "" : "s"} · {dashboard.todayR.total ?? "—"}R
+          </p>
+          {dashboard.today.map((t) => (
+            <p key={t.currency} className={`font-mono tabular ${t.summary.net >= 0 ? "text-success" : "text-danger"}`}>
+              {formatNumber(t.summary.net)} {t.currency} · {t.summary.winRate ?? "—"}% win
+            </p>
+          ))}
+        </div>
+        <div>
+          <p className="meta">This week</p>
+          <p className="mt-1 font-mono tabular text-ink">
+            {dashboard.thisWeekR.trades} trade{dashboard.thisWeekR.trades === 1 ? "" : "s"} · {dashboard.thisWeekR.total ?? "—"}R
+          </p>
+          {dashboard.thisWeek.map((t) => (
+            <p key={t.currency} className={`font-mono tabular ${t.summary.net >= 0 ? "text-success" : "text-danger"}`}>
+              {formatNumber(t.summary.net)} {t.currency} · {t.summary.winRate ?? "—"}% win
+            </p>
+          ))}
+        </div>
+      </div>
     </div>
   );
 }

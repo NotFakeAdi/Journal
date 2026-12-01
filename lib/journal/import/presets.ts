@@ -40,14 +40,16 @@ export const TARGET_FIELD_LABELS: Record<TargetField, string> = {
   profit: "Broker profit (manual P&L)",
 };
 
-export type ImportPresetId = "mt4_eurusd" | "generic_crypto" | "custom";
+/** `mt4_eurusd` is the legacy id of the MetaTrader preset (kept so older import batches still read). */
+export type ImportPresetId = "mt4_forex" | "mt4_eurusd" | "generic_crypto" | "custom";
 
-export const IMPORT_PRESETS: { id: ImportPresetId; label: string; description: string; onlySymbol?: string }[] = [
+export const IMPORT_PRESETS: { id: ImportPresetId; label: string; description: string; onlySymbol?: string; forexOnly?: boolean }[] = [
   {
-    id: "mt4_eurusd",
-    label: "MetaTrader 4/5 history (EURUSD)",
-    description: "The Account History export from MT4/MT5. Only EURUSD rows are imported; other symbols are skipped and listed.",
-    onlySymbol: "EURUSD",
+    id: "mt4_forex",
+    label: "MetaTrader 4/5 history (Forex)",
+    description:
+      "The Account History export from MT4/MT5. Rows whose symbol matches one of your active Forex pairs are imported; any other symbol is skipped and listed, never created.",
+    forexOnly: true,
   },
   {
     id: "generic_crypto",
@@ -59,7 +61,7 @@ export const IMPORT_PRESETS: { id: ImportPresetId; label: string; description: s
 
 /** Header aliases tried in order, case-insensitively, for a preset's auto-mapping. */
 const ALIASES: Record<ImportPresetId, Partial<Record<TargetField, string[]>>> = {
-  mt4_eurusd: {
+  mt4_forex: {
     externalId: ["Ticket", "Position", "Order"],
     openTime: ["Open Time", "Open Time (UTC)", "Time"],
     direction: ["Type"],
@@ -74,6 +76,7 @@ const ALIASES: Record<ImportPresetId, Partial<Record<TargetField, string[]>>> = 
     financing: ["Swap"],
     profit: ["Profit"],
   },
+  mt4_eurusd: {},
   generic_crypto: {
     externalId: ["Ticket", "Id", "Order Id", "Trade Id"],
     openTime: ["Open Time", "Entry Time", "Opened At"],
@@ -96,7 +99,7 @@ function normalize(s: string): string {
 
 /** Best-effort auto mapping of a preset's target fields onto the file's own headers. */
 export function autoMapPreset(presetId: ImportPresetId, headers: string[]): Partial<Record<TargetField, string>> {
-  const aliasesFor = ALIASES[presetId];
+  const aliasesFor = ALIASES[presetId === "mt4_eurusd" ? "mt4_forex" : presetId];
   const byNormalized = new Map(headers.map((h) => [normalize(h), h] as const));
   const out: Partial<Record<TargetField, string>> = {};
   for (const [field, names] of Object.entries(aliasesFor) as [TargetField, string[]][]) {
@@ -128,3 +131,9 @@ export const DIRECTION_ALIASES: Record<string, "long" | "short"> = {
   short: "short",
   s: "short",
 };
+
+/** Label for a stored batch format, including the legacy MetaTrader id. */
+export function importFormatLabel(format: string): string {
+  if (format === "mt4_eurusd") return "MetaTrader 4/5 history";
+  return IMPORT_PRESETS.find((p) => p.id === format)?.label ?? format;
+}

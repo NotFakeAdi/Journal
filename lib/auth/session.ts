@@ -1,5 +1,5 @@
 import "server-only";
-import { eq, lt, ne } from "drizzle-orm";
+import { and, desc, eq, gt, lt, ne } from "drizzle-orm";
 import { cookies, headers } from "next/headers";
 import { connection } from "next/server";
 import { cache } from "react";
@@ -65,23 +65,31 @@ export function cookieOptions(expires: Date) {
   };
 }
 
-/** Creates a session row and sets the cookie. Only call from a Server Action or Route Handler. */
-export async function createSession(): Promise<void> {
+/** Creates an owner_sessions row and returns the raw token (which only ever lives in the cookie). No request needed. */
+export async function createOwnerSession(meta: { userAgent?: string | null; ipHash?: string | null } = {}): Promise<{ token: string; sessionId: string; expiresAt: Date }> {
   const token = generateToken();
   const expiresAt = new Date(Date.now() + SESSION_TTL_MS);
-  const h = await headers();
+  const sessionId = sha256Hex(token);
   await db()
     .insert(schema.ownerSessions)
     .values({
-      id: sha256Hex(token),
+      id: sessionId,
       expiresAt,
-      userAgent: h.get("user-agent")?.slice(0, 300) ?? null,
-      ipHash: await clientNetworkHash(),
+      userAgent: meta.userAgent?.slice(0, 300) ?? null,
+      ipHash: meta.ipHash ?? null,
     });
+  return { token, sessionId, expiresAt };
+}
+
+/** Creates a session row and sets the cookie. Only call from a Server Action or Route Handler. */
+export async function createSession(): Promise<void> {
+  const h = await headers();
+  const { token, expiresAt } = await createOwnerSession({ userAgent: h.get("user-agent"), ipHash: await clientNetworkHash() });
   (await cookies()).set(SESSION_COOKIE, token, cookieOptions(expiresAt));
 }
 
-async function validateToken(token: string): Promise<{ session: Session; user: SessionUser } | null> {
+/** Validates a raw session token against owner_sessions (sliding expiry). Exported for tests. */
+export async function validateSessionToken(token: string): Promise<{ session: Session; user: SessionUser } | null> {
   const sessionId = sha256Hex(token);
   const rows = await db()
     .select({
@@ -122,7 +130,7 @@ async function validateToken(token: string): Promise<{ session: Session; user: S
 }
 
 /**
- * Returns the signed-in admin for this request, or null. Deduplicated per
+ * Returns the owner session for this request, or null. Deduplicated per
  * request with React `cache`, so layouts, pages and actions can all call it.
  */
 export const getCurrentSession = cache(async () => {
@@ -130,14 +138,22 @@ export const getCurrentSession = cache(async () => {
   await connection();
   const token = (await cookies()).get(SESSION_COOKIE)?.value;
   if (!token || token.length > 100) return null;
-  return validateToken(token);
+  return validateSessionToken(token);
 });
 
 export async function invalidateCurrentSession(): Promise<void> {
   const store = await cookies();
   const token = store.get(SESSION_COOKIE)?.value;
   if (token) await db().delete(schema.ownerSessions).where(eq(schema.ownerSessions.id, sha256Hex(token)));
-  store.delete(SESSION_COOKIE);
+  await clearSessionCookie();
+}
+
+/**
+ * Expires the cookie with the same attributes it was set with: a `__Host-`
+ * cookie is only replaced by a Set-Cookie that is also Secure with Path=/.
+ */
+export async function clearSessionCookie(): Promise<void> {
+  (await cookies()).set(SESSION_COOKIE, "", { ...cookieOptions(new Date(0)), maxAge: 0 });
 }
 
 export async function invalidateOtherSessions(keepSessionId: string): Promise<number> {
@@ -154,4 +170,37 @@ export async function invalidateAllSessions(): Promise<void> {
 
 export async function purgeExpiredSessions(): Promise<void> {
   await db().delete(schema.ownerSessions).where(lt(schema.ownerSessions.expiresAt, new Date()));
+}
+
+export type OwnerSessionRow = {
+  id: string;
+  createdAt: Date;
+  lastSeenAt: Date;
+  expiresAt: Date;
+  userAgent: string | null;
+};
+
+/** Active owner sessions, most recently used first (for Settings → Access). */
+export async function listOwnerSessions(): Promise<OwnerSessionRow[]> {
+  return db()
+    .select({
+      id: schema.ownerSessions.id,
+      createdAt: schema.ownerSessions.createdAt,
+      lastSeenAt: schema.ownerSessions.lastSeenAt,
+      expiresAt: schema.ownerSessions.expiresAt,
+      userAgent: schema.ownerSessions.userAgent,
+    })
+    .from(schema.ownerSessions)
+    .where(gt(schema.ownerSessions.expiresAt, new Date()))
+    .orderBy(desc(schema.ownerSessions.lastSeenAt));
+}
+
+/** Ends one session other than `currentSessionId` (the current one is ended by signing out). */
+export async function revokeOwnerSession(sessionId: string, currentSessionId: string): Promise<boolean> {
+  if (sessionId === currentSessionId) return false;
+  const deleted = await db()
+    .delete(schema.ownerSessions)
+    .where(and(eq(schema.ownerSessions.id, sessionId), ne(schema.ownerSessions.id, currentSessionId)))
+    .returning({ id: schema.ownerSessions.id });
+  return deleted.length > 0;
 }

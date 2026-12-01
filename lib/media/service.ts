@@ -2,7 +2,10 @@ import "server-only";
 import { desc, eq, ilike, inArray, lt, and, or, sql } from "drizzle-orm";
 import sharp, { type Metadata as SharpMetadata } from "sharp";
 import { db, schema } from "@/db";
-import { publicMediaUrl, storage } from "../storage";
+import { storage } from "../storage";
+import { mediaUrl } from "./url";
+
+export { mediaUrl } from "./url";
 
 /**
  * Media pipeline:
@@ -47,7 +50,8 @@ type MediaRow = typeof schema.media.$inferSelect;
 export function toMediaItem(row: MediaRow): MediaItem {
   return {
     id: row.id,
-    url: publicMediaUrl(row.storageKey),
+    // Owner URL; authorised per request by app/media/[id]/route.ts.
+    url: mediaUrl(row.id),
     filename: row.filename,
     mimeType: row.mimeType,
     sizeBytes: row.sizeBytes,

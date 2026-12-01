@@ -4,12 +4,15 @@ import { useRouter } from "next/navigation";
 import { useState, useTransition } from "react";
 import {
   createCryptoInstrumentAction,
+  createForexInstrumentAction,
   deleteCryptoInstrumentAction,
+  deleteForexInstrumentAction,
   setCryptoInstrumentActiveAction,
+  setForexInstrumentActiveAction,
   updateCryptoInstrumentAction,
   updateForexInstrumentAction,
 } from "@/lib/journal/actions/instruments";
-import { CONTRACT_TYPES, CRYPTO_MARKET_TYPES, MARKET_TYPE_LABELS, QUANTITY_UNITS } from "@/lib/journal/constants";
+import { CONTRACT_TYPES, CRYPTO_MARKET_TYPES, FOREX_PAIR_PRESETS, MARKET_TYPE_LABELS, QUANTITY_UNITS } from "@/lib/journal/constants";
 import { useToast } from "@/components/ui/toast";
 import { Badge, Button, Checkbox, ConfirmDialog, Dialog, Field, Input, Panel, Select } from "@/components/ui/ui";
 
@@ -38,102 +41,337 @@ type Instrument = {
   active: boolean;
 };
 
-export function InstrumentManager({ forex, crypto }: { forex: Instrument | null; crypto: Instrument[] }) {
+export function InstrumentManager({ forex, crypto }: { forex: Instrument[] | Instrument | null; crypto: Instrument[] }) {
+  const forexList = Array.isArray(forex) ? forex : forex ? [forex] : [];
   return (
     <div className="space-y-8">
-      <ForexInstrumentPanel instrument={forex} />
+      <ForexInstrumentPanel instruments={forexList} />
       <CryptoInstrumentPanel instruments={crypto} />
     </div>
   );
 }
 
-function ForexInstrumentPanel({ instrument }: { instrument: Instrument | null }) {
+const STANDARD_LOT = 100_000;
+
+type ForexForm = {
+  symbol: string;
+  displayName: string;
+  baseAsset: string;
+  quoteCurrency: string;
+  contractSize: string;
+  pipSize: string;
+  tickSize: string;
+  pricePrecision: string;
+  quantityPrecision: string;
+  minQuantity: string;
+  commissionPerLot: string;
+  notes: string;
+  active: boolean;
+};
+
+const blankForex: ForexForm = {
+  symbol: "",
+  displayName: "",
+  baseAsset: "",
+  quoteCurrency: "",
+  contractSize: String(STANDARD_LOT),
+  pipSize: "0.0001",
+  tickSize: "",
+  pricePrecision: "5",
+  quantityPrecision: "2",
+  minQuantity: "0.01",
+  commissionPerLot: "",
+  notes: "",
+  active: true,
+};
+
+/** Standard spec for a pair: pip 0.01 and 3 decimals for JPY-quoted pairs, else 0.0001 and 5. */
+function presetForm(base: string, quote: string): Partial<ForexForm> {
+  const jpy = quote.toUpperCase() === "JPY";
+  return {
+    symbol: `${base}${quote}`.toUpperCase(),
+    displayName: `${base.toUpperCase()}/${quote.toUpperCase()}`,
+    baseAsset: base.toUpperCase(),
+    quoteCurrency: quote.toUpperCase(),
+    contractSize: String(STANDARD_LOT),
+    pipSize: jpy ? "0.01" : "0.0001",
+    tickSize: jpy ? "0.001" : "0.00001",
+    pricePrecision: jpy ? "3" : "5",
+  };
+}
+
+function ForexInstrumentPanel({ instruments }: { instruments: Instrument[] }) {
   const router = useRouter();
   const toast = useToast();
+  const [editing, setEditing] = useState<Instrument | "new" | null>(null);
+  const [deleting, setDeleting] = useState<Instrument | null>(null);
   const [pending, startPending] = useTransition();
-  const [form, setForm] = useState({
-    contractSize: String(instrument?.contractSize ?? 100000),
-    pipSize: String(instrument?.pipSize ?? 0.0001),
-    tickSize: instrument?.tickSize != null ? String(instrument.tickSize) : "",
-    pricePrecision: String(instrument?.pricePrecision ?? 5),
-    quantityPrecision: String(instrument?.quantityPrecision ?? 2),
-    minQuantity: instrument?.minQuantity != null ? String(instrument.minQuantity) : "",
-    commissionPerLot: instrument?.commissionPerLot != null ? String(instrument.commissionPerLot) : "",
-    notes: instrument?.notes ?? "",
-    active: instrument?.active ?? true,
-  });
 
-  if (!instrument) {
-    return (
-      <Panel title="Forex — EURUSD">
-        <p className="text-sm text-muted">The EURUSD instrument hasn&rsquo;t been created yet. It is created automatically the first time this page loads.</p>
-      </Panel>
-    );
-  }
-
-  const forexId = instrument.id;
-
-  function save() {
+  function toggleActive(i: Instrument) {
     startPending(async () => {
-      const res = await updateForexInstrumentAction(forexId, {
-        contractSize: Number(form.contractSize),
-        pipSize: Number(form.pipSize),
-        tickSize: form.tickSize ? Number(form.tickSize) : null,
-        pricePrecision: Number(form.pricePrecision),
-        quantityPrecision: Number(form.quantityPrecision),
-        minQuantity: form.minQuantity ? Number(form.minQuantity) : null,
-        commissionPerLot: form.commissionPerLot ? Number(form.commissionPerLot) : null,
-        notes: form.notes,
-        active: form.active,
-      });
+      const res = await setForexInstrumentActiveAction(i.id, !i.active);
       if (!res.ok) {
         toast.show(res.error, "error");
         return;
       }
-      toast.show("Saved", "success");
+      toast.show(i.active ? `${i.symbol} deactivated` : `${i.symbol} reactivated`, "success");
+      router.refresh();
+    });
+  }
+
+  function remove(id: string) {
+    startPending(async () => {
+      const res = await deleteForexInstrumentAction(id);
+      if (!res.ok) {
+        toast.show(res.error, "error");
+        return;
+      }
+      toast.show("Deleted", "success");
+      setDeleting(null);
       router.refresh();
     });
   }
 
   return (
-    <Panel title="Forex — EURUSD" description="The only forex pair the journal tracks. Extend the spec here; no pair picker is needed.">
+    <Panel
+      title="Forex pairs"
+      description="Every spot-FX pair you trade. P&L is worked out in the quote currency and converted to the account currency without guessing: no conversion when the account is in the quote currency, the trade's own price when it is in the base currency, otherwise a rate you enter on the trade."
+      actions={
+        <Button variant="primary" size="sm" onClick={() => setEditing("new")}>
+          + Add pair
+        </Button>
+      }
+    >
+      {instruments.length ? (
+        <div className="overflow-x-auto">
+          <table className="w-full min-w-[760px] border-collapse text-left text-sm">
+            <thead>
+              <tr className="border-b border-rule-soft">
+                <th className="label py-2">Pair</th>
+                <th className="label py-2">Lot size</th>
+                <th className="label py-2">Pip</th>
+                <th className="label py-2">Decimals</th>
+                <th className="label py-2">Commission / lot</th>
+                <th className="label py-2">Status</th>
+                <th />
+              </tr>
+            </thead>
+            <tbody>
+              {instruments.map((i) => (
+                <tr key={i.id} className="border-b border-rule-soft">
+                  <td className="py-2.5">
+                    <span className="font-medium">{i.symbol}</span>
+                    <span className="meta ml-2 normal-case">
+                      {i.baseAsset}/{i.quoteCurrency}
+                    </span>
+                  </td>
+                  <td className="py-2.5 tabular">{i.contractSize.toLocaleString("en-US")}</td>
+                  <td className="py-2.5 tabular">{i.pipSize ?? "—"}</td>
+                  <td className="py-2.5 tabular">{i.pricePrecision}</td>
+                  <td className="py-2.5 tabular">{i.commissionPerLot != null ? i.commissionPerLot : "—"}</td>
+                  <td className="py-2.5">
+                    <Badge tone={i.active ? "success" : "archived"}>{i.active ? "Active" : "Inactive"}</Badge>
+                  </td>
+                  <td className="py-2.5 text-right">
+                    <div className="flex justify-end gap-1">
+                      <Button size="sm" variant="ghost" onClick={() => setEditing(i)}>
+                        Edit
+                      </Button>
+                      <Button size="sm" variant="ghost" disabled={pending} onClick={() => toggleActive(i)}>
+                        {i.active ? "Deactivate" : "Reactivate"}
+                      </Button>
+                      <Button size="sm" variant="ghost" className="text-danger" onClick={() => setDeleting(i)}>
+                        Delete
+                      </Button>
+                    </div>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      ) : (
+        <p className="text-sm text-muted">No Forex pairs yet. Add the pairs you trade; presets fill in the standard spec.</p>
+      )}
+
+      {editing ? (
+        <ForexInstrumentDialog instrument={editing === "new" ? null : editing} existing={instruments.map((i) => i.symbol)} onClose={() => setEditing(null)} />
+      ) : null}
+      <ConfirmDialog
+        open={!!deleting}
+        onClose={() => setDeleting(null)}
+        onConfirm={() => deleting && remove(deleting.id)}
+        title={`Delete “${deleting?.symbol}”?`}
+        description="Only possible when no trade uses this pair; otherwise deactivate it. This cannot be undone."
+        confirmLabel="Delete pair"
+        loading={pending}
+      />
+    </Panel>
+  );
+}
+
+function ForexInstrumentDialog({ instrument, existing, onClose }: { instrument: Instrument | null; existing: string[]; onClose: () => void }) {
+  const router = useRouter();
+  const toast = useToast();
+  const [pending, startPending] = useTransition();
+  const [error, setError] = useState<{ message: string; field?: string } | null>(null);
+  const [form, setForm] = useState<ForexForm>(() =>
+    instrument
+      ? {
+          symbol: instrument.symbol,
+          displayName: instrument.displayName,
+          baseAsset: instrument.baseAsset,
+          quoteCurrency: instrument.quoteCurrency,
+          contractSize: String(instrument.contractSize),
+          pipSize: instrument.pipSize != null ? String(instrument.pipSize) : "",
+          tickSize: instrument.tickSize != null ? String(instrument.tickSize) : "",
+          pricePrecision: String(instrument.pricePrecision),
+          quantityPrecision: String(instrument.quantityPrecision),
+          minQuantity: instrument.minQuantity != null ? String(instrument.minQuantity) : "",
+          commissionPerLot: instrument.commissionPerLot != null ? String(instrument.commissionPerLot) : "",
+          notes: instrument.notes,
+          active: instrument.active,
+        }
+      : blankForex,
+  );
+  const set = (patch: Partial<ForexForm>) => setForm((f) => ({ ...f, ...patch }));
+  const fieldError = (field: string) => (error?.field === field ? error.message : null);
+  const available = FOREX_PAIR_PRESETS.filter((p) => !existing.includes(p.symbol));
+
+  function save() {
+    setError(null);
+    const numOrNull = (v: string) => (v.trim() === "" ? null : Number(v));
+    const payload = {
+      symbol: form.symbol,
+      displayName: form.displayName,
+      baseAsset: form.baseAsset,
+      quoteCurrency: form.quoteCurrency,
+      contractSize: Number(form.contractSize),
+      pipSize: Number(form.pipSize),
+      tickSize: numOrNull(form.tickSize),
+      pricePrecision: Number(form.pricePrecision),
+      quantityPrecision: Number(form.quantityPrecision),
+      minQuantity: numOrNull(form.minQuantity),
+      commissionPerLot: numOrNull(form.commissionPerLot),
+      notes: form.notes,
+      active: form.active,
+    };
+    for (const [k, v] of Object.entries(payload)) {
+      if (typeof v === "number" && !Number.isFinite(v)) {
+        setError({ message: "Enter a number.", field: k });
+        return;
+      }
+    }
+    startPending(async () => {
+      const res = instrument ? await updateForexInstrumentAction(instrument.id, payload) : await createForexInstrumentAction(payload);
+      if (!res.ok) {
+        setError({ message: res.error, field: res.field });
+        return;
+      }
+      toast.show(instrument ? `${form.symbol.toUpperCase()} saved` : `${form.symbol.toUpperCase()} added`, "success");
+      onClose();
+      router.refresh();
+    });
+  }
+
+  return (
+    <Dialog
+      open
+      onClose={onClose}
+      title={instrument ? `Edit ${instrument.symbol}` : "Add a Forex pair"}
+      description={instrument ? "Saved trades keep the spec they were saved with; changes apply to trades saved from now on." : undefined}
+      size="lg"
+      footer={
+        <>
+          <Button variant="ghost" onClick={onClose}>
+            Cancel
+          </Button>
+          <Button variant="primary" loading={pending} onClick={save}>
+            Save
+          </Button>
+        </>
+      }
+    >
+      {error && !error.field ? <p className="mb-4 text-sm text-danger" role="alert">{error.message}</p> : null}
+      {!instrument && available.length ? (
+        <div className="mb-5">
+          <p className="label mb-2">Presets</p>
+          <div className="flex flex-wrap gap-1.5">
+            {available.map((p) => (
+              <button
+                key={p.symbol}
+                type="button"
+                onClick={() => set(presetForm(p.base, p.quote))}
+                className={`border px-2 py-1 font-mono text-xs transition-colors ${form.symbol === p.symbol ? "border-ink bg-ink text-paper" : "border-rule-soft hover:border-ink"}`}
+              >
+                {p.symbol}
+              </button>
+            ))}
+          </div>
+          <p className="meta mt-2 normal-case">Standard 100,000-unit lots. Change anything that differs at your broker.</p>
+        </div>
+      ) : null}
       <div className="grid gap-4 sm:grid-cols-2">
-        <Field label="Contract size" hint="Units of EUR per standard lot.">
-          <Input value={form.contractSize} onChange={(e) => setForm((f) => ({ ...f, contractSize: e.target.value }))} />
+        <Field label="Base currency" error={fieldError("baseAsset")}>
+          <Input
+            data-autofocus
+            value={form.baseAsset}
+            maxLength={3}
+            className="font-mono uppercase"
+            onChange={(e) => {
+              const base = e.target.value.toUpperCase();
+              set({ baseAsset: base, symbol: `${base}${form.quoteCurrency}` });
+            }}
+          />
         </Field>
-        <Field label="Pip size">
-          <Input value={form.pipSize} onChange={(e) => setForm((f) => ({ ...f, pipSize: e.target.value }))} />
+        <Field label="Quote currency" hint="P&L is worked out in this currency." error={fieldError("quoteCurrency")}>
+          <Input
+            value={form.quoteCurrency}
+            maxLength={3}
+            className="font-mono uppercase"
+            onChange={(e) => {
+              const quote = e.target.value.toUpperCase();
+              set({ quoteCurrency: quote, symbol: `${form.baseAsset}${quote}`, ...(quote.length === 3 && !instrument ? { pipSize: quote === "JPY" ? "0.01" : "0.0001", pricePrecision: quote === "JPY" ? "3" : "5" } : {}) });
+            }}
+          />
         </Field>
-        <Field label="Tick size">
-          <Input value={form.tickSize} onChange={(e) => setForm((f) => ({ ...f, tickSize: e.target.value }))} />
+        <Field label="Symbol" hint="As your broker spells it without suffixes." error={fieldError("symbol")}>
+          <Input value={form.symbol} maxLength={6} className="font-mono uppercase" onChange={(e) => set({ symbol: e.target.value.toUpperCase() })} />
         </Field>
-        <Field label="Price precision">
-          <Input value={form.pricePrecision} onChange={(e) => setForm((f) => ({ ...f, pricePrecision: e.target.value }))} />
+        <Field label="Display name">
+          <Input value={form.displayName} onChange={(e) => set({ displayName: e.target.value })} placeholder={form.baseAsset && form.quoteCurrency ? `${form.baseAsset}/${form.quoteCurrency}` : undefined} />
         </Field>
-        <Field label="Quantity precision">
-          <Input value={form.quantityPrecision} onChange={(e) => setForm((f) => ({ ...f, quantityPrecision: e.target.value }))} />
+        <Field label="Contract size" hint="Units of the base currency per standard lot." error={fieldError("contractSize")}>
+          <Input inputMode="decimal" value={form.contractSize} onChange={(e) => set({ contractSize: e.target.value })} />
         </Field>
-        <Field label="Minimum size (lots)">
-          <Input value={form.minQuantity} onChange={(e) => setForm((f) => ({ ...f, minQuantity: e.target.value }))} />
+        <Field label="Pip size" hint="0.0001 for most pairs, 0.01 for JPY-quoted pairs." error={fieldError("pipSize")}>
+          <Input inputMode="decimal" value={form.pipSize} onChange={(e) => set({ pipSize: e.target.value })} />
         </Field>
-        <Field label="Commission per lot" hint="Round-turn, in the account currency. Prefills new trades.">
-          <Input value={form.commissionPerLot} onChange={(e) => setForm((f) => ({ ...f, commissionPerLot: e.target.value }))} />
+        <Field label="Tick size" hint="Smallest price step (optional)." error={fieldError("tickSize")}>
+          <Input inputMode="decimal" value={form.tickSize} onChange={(e) => set({ tickSize: e.target.value })} />
+        </Field>
+        <Field label="Price decimals" error={fieldError("pricePrecision")}>
+          <Input inputMode="numeric" value={form.pricePrecision} onChange={(e) => set({ pricePrecision: e.target.value })} />
+        </Field>
+        <Field label="Lot decimals" error={fieldError("quantityPrecision")}>
+          <Input inputMode="numeric" value={form.quantityPrecision} onChange={(e) => set({ quantityPrecision: e.target.value })} />
+        </Field>
+        <Field label="Minimum size (lots)" error={fieldError("minQuantity")}>
+          <Input inputMode="decimal" value={form.minQuantity} onChange={(e) => set({ minQuantity: e.target.value })} />
+        </Field>
+        <Field label="Commission per lot" hint="Round-turn, in the account currency. Prefills new trades." error={fieldError("commissionPerLot")}>
+          <Input inputMode="decimal" value={form.commissionPerLot} onChange={(e) => set({ commissionPerLot: e.target.value })} />
         </Field>
       </div>
       <div className="mt-4">
         <Field label="Notes">
-          <Input value={form.notes} onChange={(e) => setForm((f) => ({ ...f, notes: e.target.value }))} />
+          <Input value={form.notes} onChange={(e) => set({ notes: e.target.value })} />
         </Field>
       </div>
       <div className="mt-4">
-        <Checkbox label="Active" checked={form.active} onChange={(e) => setForm((f) => ({ ...f, active: e.target.checked }))} />
+        <Checkbox label="Active" description="Inactive pairs can't be picked for new trades or matched by imports." checked={form.active} onChange={(e) => set({ active: e.target.checked })} />
       </div>
-      <div className="mt-5">
-        <Button variant="primary" loading={pending} onClick={save}>
-          Save
-        </Button>
-      </div>
-    </Panel>
+    </Dialog>
   );
 }
 
@@ -280,9 +518,10 @@ function CryptoInstrumentDialog({ instrument, onClose }: { instrument: Instrumen
           quantityPrecision: String(instrument.quantityPrecision),
           minQuantity: instrument.minQuantity != null ? String(instrument.minQuantity) : "",
           quantityUnit: instrument.quantityUnit,
-          makerFeeRate: instrument.makerFeeRate != null ? String(instrument.makerFeeRate) : "",
-          takerFeeRate: instrument.takerFeeRate != null ? String(instrument.takerFeeRate) : "",
-          marginRate: instrument.marginRate != null ? String(instrument.marginRate) : "",
+          // Stored as fractions; the dialog edits percentages.
+          makerFeeRate: instrument.makerFeeRate != null ? String(Number((instrument.makerFeeRate * 100).toPrecision(10))) : "",
+          takerFeeRate: instrument.takerFeeRate != null ? String(Number((instrument.takerFeeRate * 100).toPrecision(10))) : "",
+          marginRate: instrument.marginRate != null ? String(Number((instrument.marginRate * 100).toPrecision(10))) : "",
           notes: instrument.notes,
           active: instrument.active,
         }

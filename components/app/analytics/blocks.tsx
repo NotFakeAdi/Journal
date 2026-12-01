@@ -23,6 +23,10 @@ export function CoreStatsGrid({ summary, currency }: { summary: Summary; currenc
     { label: "Average risk %", value: summary.averageRiskPct === null ? "—" : `${summary.averageRiskPct}%` },
     { label: "Max win streak", value: formatNumber(summary.maxWinStreak) },
     { label: "Max loss streak", value: formatNumber(summary.maxLossStreak) },
+    {
+      label: "Current streak",
+      value: summary.currentStreak.type === "none" ? "—" : `${summary.currentStreak.count} ${summary.currentStreak.type === "win" ? "win" : "loss"}${summary.currentStreak.count === 1 ? "" : "es"}`,
+    },
     { label: "Max drawdown (closed-trade)", value: `${formatNumber(summary.maxDrawdown)} ${currency}` },
     { label: "Commission", value: `${formatNumber(summary.commission)} ${currency}` },
     { label: "Financing", value: `${formatNumber(summary.financing)} ${currency}` },

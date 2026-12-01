@@ -27,6 +27,12 @@ export type FactFilter = {
   to?: string;
   direction?: Direction;
   strategyId?: string;
+  /** A second strategy/tag link a trade must also have (e.g. filter by strategy AND setup at once). */
+  setupId?: string;
+  session?: string;
+  timeframe?: string;
+  /** Only these trades, by id (e.g. the two trades a comparison picks). Combined with other filters. */
+  ids?: string[];
   /** Include cancelled and open trades too (they never count in statistics). */
   includeAll?: boolean;
   publishedOnly?: boolean;
@@ -49,6 +55,8 @@ export type JournalTradeFact = TradeFact & {
   leverage: number | null;
   entryPrice: number;
   exitPrice: number | null;
+  executionRating: number | null;
+  disciplineRating: number | null;
 };
 
 export const PRIVATE_ACCOUNT = "private";
@@ -64,6 +72,9 @@ export async function loadTradeFacts(filter: FactFilter = {}): Promise<JournalTr
   if (filter.from) where.push(gte(t.tradeDate, filter.from));
   if (filter.to) where.push(lte(t.tradeDate, filter.to));
   if (filter.direction) where.push(eq(t.direction, filter.direction));
+  if (filter.session) where.push(eq(t.session, filter.session));
+  if (filter.timeframe) where.push(eq(t.timeframe, filter.timeframe));
+  if (filter.ids?.length) where.push(inArray(t.id, filter.ids));
   if (!filter.includeAll) where.push(eq(t.status, "closed"));
   if (filter.publishedOnly) where.push(eq(t.publication, "published"));
   else where.push(inArray(t.publication, ["draft", "published"]));
@@ -72,6 +83,14 @@ export async function loadTradeFacts(filter: FactFilter = {}): Promise<JournalTr
       inArray(
         t.id,
         db().select({ id: schema.tjTradeStrategies.tradeId }).from(schema.tjTradeStrategies).where(eq(schema.tjTradeStrategies.strategyId, filter.strategyId)),
+      ),
+    );
+  }
+  if (filter.setupId) {
+    where.push(
+      inArray(
+        t.id,
+        db().select({ id: schema.tjTradeStrategies.tradeId }).from(schema.tjTradeStrategies).where(eq(schema.tjTradeStrategies.strategyId, filter.setupId)),
       ),
     );
   }
@@ -106,6 +125,8 @@ export async function loadTradeFacts(filter: FactFilter = {}): Promise<JournalTr
       quantity: t.quantity,
       entryPrice: t.entryPrice,
       exitPrice: t.exitPrice,
+      executionRating: t.executionRating,
+      disciplineRating: t.disciplineRating,
       instrumentId: t.instrumentId,
       instrument: schema.tjInstruments.symbol,
       marketType: schema.tjInstruments.marketType,
@@ -202,6 +223,8 @@ export async function loadTradeFacts(filter: FactFilter = {}): Promise<JournalTr
       leverage: r.leverage,
       entryPrice: r.entryPrice,
       exitPrice: r.exitPrice,
+      executionRating: r.executionRating,
+      disciplineRating: r.disciplineRating,
     };
   });
 }

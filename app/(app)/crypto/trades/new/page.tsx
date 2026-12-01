@@ -12,7 +12,7 @@ export const metadata: Metadata = { title: "New crypto trade" };
 export default function NewCryptoTradePage() {
   return (
     <div className="space-y-6">
-      <PageHeader eyebrow="Crypto" title="New crypto trade" />
+      <PageHeader eyebrow="Crypto" title="Log a crypto trade" />
       <Suspense fallback={<Bone className="h-96 w-full" />}>
         <Content />
       </Suspense>
@@ -23,5 +23,13 @@ export default function NewCryptoTradePage() {
 async function Content() {
   await requireOwnerPage();
   const options = await loadTradeOptions("crypto");
-  return <TradeForm assetClass="crypto" initial={blankTradeForm(options.accounts[0]?.id)} options={options} forexInstrument={null} initialMedia={[]} />;
+  return (
+    <TradeForm
+      assetClass="crypto"
+      initial={blankTradeForm(options.defaults.accountId ?? "", options.defaults.instrumentId ?? "")}
+      options={options}
+      initialMedia={[]}
+      cancelHref="/trades"
+    />
+  );
 }

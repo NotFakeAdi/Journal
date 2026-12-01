@@ -17,15 +17,12 @@ import {
   DEFAULT_PHASES,
   MARKET_TYPE_LABELS,
   PHASE_KINDS,
-  PUBLIC_ACCOUNT_FIELDS,
-  VISIBILITIES,
-  VISIBILITY_LABELS,
   type AssetClass,
   type ChallengeType,
 } from "@/lib/journal/constants";
 import type { AccountRow } from "@/lib/journal/server/accounts";
 import { useToast } from "@/components/ui/toast";
-import { Button, Checkbox, Field, Input, Notice, Panel, Select, Textarea } from "@/components/ui/ui";
+import { Button, Field, Input, Notice, Panel, Select, Textarea } from "@/components/ui/ui";
 import { RulesEditor } from "./rules-editor";
 
 const EMPTY_RULES = rulesSchema.parse({});
@@ -73,9 +70,6 @@ export function AccountForm({
   const [recordedEquity, setRecordedEquity] = useState(initial?.recordedEquity !== null && initial?.recordedEquity !== undefined ? String(initial.recordedEquity) : "");
   const [externalRef, setExternalRef] = useState(initial?.externalRef ?? "");
   const [notes, setNotes] = useState(initial?.notes ?? "");
-  const [publicNotes, setPublicNotes] = useState(initial?.publicNotes ?? "");
-  const [visibility, setVisibility] = useState(initial?.visibility ?? "private");
-  const [publicFields, setPublicFields] = useState<Record<string, boolean>>(initial?.publicFields ?? {});
   const [timezone, setTimezone] = useState(initial?.timezone ?? "UTC");
   const [dailyResetTime, setDailyResetTime] = useState(initial?.dailyResetTime ?? "00:00");
   const [warningThresholdPct, setWarningThresholdPct] = useState(initial ? String(initial.warningThresholdPct) : "80");
@@ -103,9 +97,10 @@ export function AccountForm({
       recordedEquity: recordedEquity === "" ? null : Number(recordedEquity),
       externalRef: externalRef.trim(),
       notes: notes.trim(),
-      publicNotes: publicNotes.trim(),
-      visibility,
-      publicFields: visibility === "partial" ? publicFields : {},
+      // Everything is private; there is no public journal.
+      publicNotes: "",
+      visibility: "private" as const,
+      publicFields: {},
       timezone: timezone.trim() || "UTC",
       dailyResetTime,
       warningThresholdPct: Number(warningThresholdPct) || 80,
@@ -291,38 +286,6 @@ export function AccountForm({
           <Field label="Private notes" htmlFor={`${formId}-notes`}>
             <Textarea id={`${formId}-notes`} value={notes} onChange={(e) => setNotes(e.target.value)} rows={3} />
           </Field>
-        </div>
-      </Panel>
-
-      <Panel title="Visibility">
-        <div className="space-y-4">
-          <Field label="Who can see this account" htmlFor={`${formId}-vis`}>
-            <Select id={`${formId}-vis`} value={visibility} onChange={(e) => setVisibility(e.target.value as typeof visibility)}>
-              {VISIBILITIES.map((v) => (
-                <option key={v} value={v}>{VISIBILITY_LABELS[v]}</option>
-              ))}
-            </Select>
-          </Field>
-          {visibility === "partial" ? (
-            <fieldset className="border border-rule-soft p-3">
-              <legend className="label px-1 text-ink">Figures to show publicly</legend>
-              <div className="grid gap-2 pt-1 sm:grid-cols-2">
-                {PUBLIC_ACCOUNT_FIELDS.map((f) => (
-                  <Checkbox
-                    key={f}
-                    label={f}
-                    checked={!!publicFields[f]}
-                    onChange={(e) => setPublicFields((prev) => ({ ...prev, [f]: e.target.checked }))}
-                  />
-                ))}
-              </div>
-            </fieldset>
-          ) : null}
-          {visibility !== "private" ? (
-            <Field label="Public notes" htmlFor={`${formId}-pubnotes`} hint="Shown on the public journal, if it's enabled.">
-              <Textarea id={`${formId}-pubnotes`} value={publicNotes} onChange={(e) => setPublicNotes(e.target.value)} rows={2} />
-            </Field>
-          ) : null}
         </div>
       </Panel>
 

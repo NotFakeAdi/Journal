@@ -1,16 +1,29 @@
 import { NextResponse, type NextRequest } from "next/server";
 
 /**
- * Optimistic gate: no owner cookie → the entrance screen. A convenience only;
- * real authorisation happens server-side in every page (requireOwnerPage),
- * action (requireOwner) and route handler, against owner_sessions.
- * Guest share pages (/s/...) have their own share-scoped sessions.
+ * Optimistic gate for the owner app: no owner cookie → the entrance screen.
+ * A convenience only; real authorisation happens server-side in every page
+ * (requireOwnerPage), action (requireOwner) and route handler, against
+ * owner_sessions.
+ *
+ * Not gated here (each authorises itself):
+ *  - /enter            the owner entrance
+ *  - /s/<publicId>/**  guest shares, with their own share-scoped sessions;
+ *                      the owner cookie grants nothing there
+ *  - /media/**         /media/<id> checks the owner session; /media/upload
+ *                      checks the owner session and an HMAC signature
  */
 const COOKIE = process.env.NODE_ENV === "production" ? "__Host-journal_owner" : "journal_owner";
 const TTL_SECONDS = 30 * 24 * 60 * 60;
 
+function selfAuthorised(pathname: string): boolean {
+  return pathname === "/enter" || pathname.startsWith("/enter/") || pathname.startsWith("/s/") || pathname.startsWith("/media/");
+}
+
 export function proxy(request: NextRequest) {
   const { pathname, search } = request.nextUrl;
+  if (selfAuthorised(pathname)) return NextResponse.next();
+
   const token = request.cookies.get(COOKIE)?.value;
 
   if (!token) {
@@ -22,6 +35,7 @@ export function proxy(request: NextRequest) {
   const response = NextResponse.next();
   response.headers.set("Cache-Control", "private, no-store");
   if (request.method === "GET") {
+    // Sliding expiry for the cookie; the database row slides in lib/auth/session.ts.
     response.cookies.set(COOKIE, token, {
       httpOnly: true,
       secure: process.env.NODE_ENV === "production",
@@ -34,6 +48,6 @@ export function proxy(request: NextRequest) {
 }
 
 export const config = {
-  // Everything except the entrance, guest shares, media (authorised in its route), Next internals and static files.
+  // Everything except the entrance, guest shares, media (authorised in its routes), Next internals and static files.
   matcher: ["/((?!enter|s/|media/|_next/|favicon|icon|apple-icon|manifest|robots).*)"],
 };

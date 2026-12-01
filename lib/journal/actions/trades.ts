@@ -21,7 +21,7 @@ export async function createForexTradeAction(input: z.input<typeof forexTradeInp
     const data: ForexTradeInput = forexTradeInputSchema.parse(input);
     const result = await trades.createForexTrade(data);
     invalidateJournal();
-    await logJournal(user.id, `Created EURUSD trade “${result.slug}”`, "trade", result.id);
+    await logJournal(user.id, `Created forex trade “${result.slug}”`, "trade", result.id);
     return { ok: true, data: result };
   } catch (err) {
     return failure(err);
@@ -35,7 +35,7 @@ export async function updateForexTradeAction(tradeId: string, input: z.input<typ
     const data: ForexTradeInput = forexTradeInputSchema.parse(input);
     const result = await trades.updateForexTrade(parsedId, data);
     invalidateJournal();
-    await logJournal(user.id, `Edited EURUSD trade “${result.slug}”`, "trade", result.id);
+    await logJournal(user.id, `Edited forex trade “${result.slug}”`, "trade", result.id);
     return { ok: true, data: result };
   } catch (err) {
     return failure(err);

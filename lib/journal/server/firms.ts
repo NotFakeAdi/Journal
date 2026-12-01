@@ -1,7 +1,7 @@
 import "server-only";
 import { count, eq, inArray } from "drizzle-orm";
 import { db, schema } from "@/db";
-import { publicMediaUrl } from "@/lib/storage";
+import { mediaUrl } from "@/lib/media/url";
 import { JournalError, uniqueSlug } from "./common";
 
 /**
@@ -58,9 +58,9 @@ export async function listFirms(): Promise<FirmRow[]> {
 
   const ids = [...new Set(rows.map((r) => r.logoId).filter((id): id is string => !!id))];
   const logos = ids.length
-    ? await db().select({ id: schema.media.id, storageKey: schema.media.storageKey }).from(schema.media).where(inArray(schema.media.id, ids))
+    ? await db().select({ id: schema.media.id }).from(schema.media).where(inArray(schema.media.id, ids))
     : [];
-  const logoUrl = new Map(logos.map((m) => [m.id, publicMediaUrl(m.storageKey)]));
+  const logoUrl = new Map(logos.map((m) => [m.id, mediaUrl(m.id)]));
 
   return rows.map((r) => ({
     ...r,

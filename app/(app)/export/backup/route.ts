@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { requireOwner } from "@/lib/auth/dal";
-import { exportFullBackup } from "@/lib/journal/server/export";
+import { buildBackup } from "@/lib/journal/server/export";
 
 export async function GET() {
   try {
@@ -8,8 +8,13 @@ export async function GET() {
   } catch {
     return NextResponse.json({ error: "Unauthorised" }, { status: 401 });
   }
-  const backup = await exportFullBackup();
-  return new NextResponse(JSON.stringify({ exportedAt: new Date().toISOString(), tables: backup }), {
-    headers: { "Content-Type": "application/json", "Content-Disposition": 'attachment; filename="trading-journal-backup.json"' },
+  const backup = await buildBackup();
+  const stamp = backup.exportedAt.slice(0, 10);
+  return new NextResponse(JSON.stringify(backup), {
+    headers: {
+      "Content-Type": "application/json",
+      "Content-Disposition": `attachment; filename="journal-backup-${stamp}.json"`,
+      "Cache-Control": "private, no-store",
+    },
   });
 }

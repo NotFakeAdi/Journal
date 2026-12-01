@@ -1,6 +1,6 @@
 "use server";
 
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { z } from "zod";
 import { db, schema } from "@/db";
 import { requireOwner } from "@/lib/auth/dal";
@@ -9,6 +9,7 @@ import { findDuplicateIndices } from "../import/duplicates";
 import { parseCsv } from "../import/csv";
 import { mapRows, type ColumnMapping, type ParsedTradeRow } from "../import/mapping";
 import { DATE_FORMATS, IMPORT_PRESETS, type DateFormat, type ImportPresetId } from "../import/presets";
+import { resolveForexSymbol } from "../import/symbols";
 import { type ActionResult, failure, invalidateJournal, logJournal } from "../server/common";
 import { commitImportBatch, loadExistingDupKeys, rollbackImportBatch } from "../server/import";
 
@@ -28,13 +29,36 @@ const wizardInput = z.object({
   filename: z.string().trim().max(200).default("import.csv"),
 });
 
-function mapOf(input: z.infer<typeof wizardInput>) {
+/**
+ * Forex rows are imported only when their symbol matches one of the configured,
+ * active Forex pairs (broker suffixes like "EURUSD.raw" are recognised). Anything
+ * else is skipped and listed — never created, never priced with another pair's spec.
+ */
+async function forexSymbolResolver() {
+  const pairs = await db()
+    .select({ symbol: schema.tjInstruments.symbol })
+    .from(schema.tjInstruments)
+    .where(and(eq(schema.tjInstruments.assetClass, "forex"), eq(schema.tjInstruments.active, true)));
+  const symbols = pairs.map((p) => p.symbol.toUpperCase());
+  return (raw: string | null): { ok: true; symbol: string | null } | { ok: false; reason: string } => {
+    if (!raw) {
+      if (symbols.length === 1) return { ok: true, symbol: symbols[0] };
+      return { ok: false, reason: "No symbol in this row. Map the Symbol column so each row can be matched to a Forex pair." };
+    }
+    const symbol = resolveForexSymbol(raw, symbols);
+    if (symbol) return { ok: true, symbol };
+    return { ok: false, reason: `Symbol "${raw}" is not one of your active Forex pairs. Add it under Instruments, then import again.` };
+  };
+}
+
+async function mapOf(input: z.infer<typeof wizardInput>) {
   const { headers, rows } = parseCsv(input.csvText);
   const preset = IMPORT_PRESETS.find((p) => p.id === input.presetId);
   const result = mapRows(headers, rows, input.mapping as ColumnMapping, {
     dateFormat: input.dateFormat as DateFormat,
     timeZone: input.timeZone,
     onlySymbol: preset?.onlySymbol,
+    resolveSymbol: input.assetClass === "forex" ? await forexSymbolResolver() : undefined,
   });
   return { headers, totalRows: rows.length, ...result };
 }
@@ -52,7 +76,7 @@ export async function previewImportAction(input: z.input<typeof wizardInput>): P
   try {
     await requireOwner();
     const data = wizardInput.parse(input);
-    const mapped = mapOf(data);
+    const mapped = await mapOf(data);
     const existingKeys = await loadExistingDupKeys(data.accountId);
     const dupIndices = findDuplicateIndices(
       mapped.parsed.map((p) => ({ accountId: data.accountId, externalId: p.externalId, openedAt: (p.openedAt as Date).toISOString(), entryPrice: p.entryPrice as number, quantity: p.quantity as number })),
@@ -82,7 +106,7 @@ export async function commitImportAction(input: z.input<typeof wizardInput>): Pr
     if (!account) return { ok: false, error: "Choose an account." };
     if (account.assetClass !== data.assetClass) return { ok: false, error: `That account is a ${account.assetClass} account.` };
 
-    const mapped = mapOf(data);
+    const mapped = await mapOf(data);
     const result = await commitImportBatch({
       assetClass: data.assetClass,
       accountId: data.accountId,

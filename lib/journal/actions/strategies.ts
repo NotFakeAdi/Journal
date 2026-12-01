@@ -72,3 +72,17 @@ export async function deleteStrategyAction(strategyId: string): Promise<ActionRe
     return failure(err);
   }
 }
+
+export async function addCommonIctSmcSetupsAction(): Promise<ActionResult<{ added: number; skipped: string[] }>> {
+  try {
+    const { user } = await requireOwner();
+    const result = await strategies.addCommonIctSmcSetups();
+    if (result.added) {
+      invalidateJournal();
+      await logJournal(user.id, `Added ${result.added} common ICT/SMC setup${result.added === 1 ? "" : "s"}`, "strategy");
+    }
+    return { ok: true, data: result };
+  } catch (err) {
+    return failure(err);
+  }
+}
