@@ -12,8 +12,12 @@ import { LogoutButton } from "./logout-button";
 import { MANAGE_NAV, PRIMARY_NAV, isNavActive } from "./nav-data";
 
 /** Mobile top bar (menu, wordmark, search, new trade) + the bottom-sheet nav it opens. */
-export function MobileNav() {
-  const pathname = usePathname();
+/** Reads the URL, so it must render inside <Suspense> (see AppShell); the fallback is the same nav with no active item. */
+export function ActiveMobileNav() {
+  return <MobileNav pathname={usePathname()} />;
+}
+
+export function MobileNav({ pathname }: { pathname: string }) {
   const focusMode = useFocusMode();
   const [open, setOpen] = useState(false);
 

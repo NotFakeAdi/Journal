@@ -4,7 +4,8 @@ import { Suspense } from "react";
 import { TradeForm } from "@/components/app/trades/trade-form";
 import { blankTradeForm } from "@/components/app/trades/trade-form-types";
 import { Bone } from "@/components/ui/skeletons";
-import { cx, PageHeader } from "@/components/ui/ui";
+import { cn as cx } from "@/components/ui/format";
+import { PageHeader } from "@/components/ui/ui";
 import { requireOwnerPage } from "@/lib/auth/dal";
 import { loadTradeOptions } from "@/lib/journal/server/trade-options";
 

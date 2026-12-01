@@ -22,8 +22,10 @@ const RESULT_GROUP_LABEL: Record<SearchResultType, string> = {
   review: "Reviews",
 };
 
+/** Today's date in the browser's time zone. Read at click time, never during render (prerendering has no "now"). */
 function todayKey(): string {
-  return new Date().toISOString().slice(0, 10);
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 }
 
 function goTo(href: string) {
@@ -42,8 +44,8 @@ function buildStaticEntries(focusModeActive: boolean): StaticEntry[] {
     { id: "action:new-trade", group: "Quick actions", label: "New trade", run: goTo("/trades/new") },
     { id: "action:new-forex", group: "Quick actions", label: "New Forex trade", run: goTo("/forex/trades/new") },
     { id: "action:new-crypto", group: "Quick actions", label: "New Crypto trade", run: goTo("/crypto/trades/new") },
-    { id: "action:daily-forex", group: "Quick actions", label: "Today's Forex journal", run: goTo(`/daily/forex/${todayKey()}`) },
-    { id: "action:daily-crypto", group: "Quick actions", label: "Today's Crypto journal", run: goTo(`/daily/crypto/${todayKey()}`) },
+    { id: "action:daily-forex", group: "Quick actions", label: "Today's Forex journal", run: (router) => router.push(`/daily/forex/${todayKey()}`) },
+    { id: "action:daily-crypto", group: "Quick actions", label: "Today's Crypto journal", run: (router) => router.push(`/daily/crypto/${todayKey()}`) },
     { id: "action:new-review", group: "Quick actions", label: "New weekly review", run: goTo("/reviews/new") },
     { id: "action:import", group: "Quick actions", label: "Import CSV", hint: "/import", run: goTo("/import") },
     { id: "action:export", group: "Quick actions", label: "Export backup", run: goTo("/export/backup") },

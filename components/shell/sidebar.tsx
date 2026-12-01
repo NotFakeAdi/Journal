@@ -24,8 +24,12 @@ function readCollapsed(): boolean {
 }
 
 /** Desktop left sidebar. Collapsible (icons only); the active item carries a sliding indicator, the same idea as `TabBar`'s underline, just on the vertical axis. */
-export function Sidebar() {
-  const pathname = usePathname();
+/** Reads the URL, so it must render inside <Suspense> (see AppShell); the fallback is the same nav with no active item. */
+export function ActiveSidebar() {
+  return <Sidebar pathname={usePathname()} />;
+}
+
+export function Sidebar({ pathname }: { pathname: string }) {
   const reduced = useReducedMotion();
   const focusMode = useFocusMode();
   const groupId = useId();

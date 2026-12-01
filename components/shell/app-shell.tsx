@@ -1,12 +1,11 @@
 "use client";
 
-import { useState, type ReactNode } from "react";
+import { Suspense, useState, type ReactNode } from "react";
 import { cn } from "@/components/ui/format";
 import { useFocusMode } from "@/components/ui/focus-mode";
-import { PageTransition } from "@/components/motion/page-transition";
 import { CommandPalette } from "@/components/command/command-palette";
-import { Sidebar } from "./sidebar";
-import { MobileNav } from "./mobile-nav";
+import { ActiveSidebar, Sidebar } from "./sidebar";
+import { ActiveMobileNav, MobileNav } from "./mobile-nav";
 import { ShortcutsHelp } from "./shortcuts-help";
 import { useShortcuts } from "./use-shortcuts";
 
@@ -24,11 +23,19 @@ export function AppShell({ children }: { children: ReactNode }) {
 
   return (
     <div className="flex min-h-dvh">
-      {focusMode.active ? null : <Sidebar />}
+      {focusMode.active ? null : (
+        <Suspense fallback={<Sidebar pathname="" />}>
+          <ActiveSidebar />
+        </Suspense>
+      )}
       <div className="flex min-w-0 flex-1 flex-col">
-        {focusMode.active ? null : <MobileNav />}
+        {focusMode.active ? null : (
+          <Suspense fallback={<MobileNav pathname="" />}>
+            <ActiveMobileNav />
+          </Suspense>
+        )}
         <main className={cn("flex-1", focusMode.active ? "mx-auto w-full max-w-2xl px-6 py-10" : "container-page py-8")}>
-          <PageTransition>{children}</PageTransition>
+          {children}
         </main>
       </div>
       {focusMode.active ? (
