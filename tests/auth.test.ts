@@ -10,7 +10,7 @@ describe("safeNextPath", () => {
     expect(safeNextPath("/forex/trades/abc")).toBe("/forex/trades/abc");
   });
   it("rejects anything that could leave the origin", () => {
-    for (const bad of ["//evil.test", "/\\evil.test", "https://evil.test/", "javascript:alert(1)", "evil.test", "/\tevil", "/ok\nSet-Cookie:x", "", " ", "\\\\evil"]) {
+    for (const bad of ["//evil.test", "/\\evil.test", "https://evil.test/", "javascript:alert(1)", "evil.test", "/\tevil", "/ok\nSet-Cookie:x", "", " ", "\\\\evil", "/.//evil.test", "/..//evil.test", "/a/..//evil.test", "/%2e%2e//evil.test", "/././/evil.test"]) {
       expect(safeNextPath(bad)).toBe("/");
     }
     expect(safeNextPath(undefined)).toBe("/");

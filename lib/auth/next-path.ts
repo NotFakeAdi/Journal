@@ -21,6 +21,8 @@ export function safeNextPath(value: unknown, fallback = "/"): string {
   }
   if (parsed.origin !== "http://journal.invalid") return fallback;
   const path = parsed.pathname;
+  // Re-check after URL normalisation: "/.//evil.test" and "/%2e%2e//evil.test" normalise to "//evil.test".
+  if (path.startsWith("//") || path.includes("\\")) return fallback;
   // Never bounce back to the entrance, a guest page or an asset route.
   if (path === "/enter" || path.startsWith("/enter/") || path.startsWith("/s/") || path.startsWith("/_next/")) return fallback;
   return `${path}${parsed.search}${parsed.hash}`;

@@ -59,8 +59,10 @@ export async function enterAction(_prev: EntranceState, formData: FormData): Pro
 
 /** Ends this browser's session. */
 export async function logoutAction(): Promise<void> {
-  await invalidateCurrentSession();
-  await logActivity({ userId: "owner", action: "auth.logout", entityType: "owner_session", summary: "Signed out" });
+  // Public by design (it only ends the caller's own session); log only when a real session ended.
+  if (await invalidateCurrentSession()) {
+    await logActivity({ userId: "owner", action: "auth.logout", entityType: "owner_session", summary: "Signed out" });
+  }
   redirect("/enter");
 }
 

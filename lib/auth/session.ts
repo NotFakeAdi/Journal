@@ -29,6 +29,9 @@ export type Session = {
  * Behind a different proxy, make sure it overwrites these headers.
  */
 export async function clientIp(): Promise<string> {
+  // Forwarding headers are client-controlled unless a proxy overwrites them (Vercel's edge does).
+  // Elsewhere, set TRUST_PROXY_HEADERS=1 only behind such a proxy; otherwise every request shares one bucket.
+  if (!process.env.VERCEL && process.env.TRUST_PROXY_HEADERS !== "1") return "unknown";
   const h = await headers();
   return (
     h.get("x-real-ip")?.trim() ||
@@ -141,11 +144,20 @@ export const getCurrentSession = cache(async () => {
   return validateSessionToken(token);
 });
 
-export async function invalidateCurrentSession(): Promise<void> {
+/** Deletes this browser's session; returns whether a live session row was actually removed. */
+export async function invalidateCurrentSession(): Promise<boolean> {
   const store = await cookies();
   const token = store.get(SESSION_COOKIE)?.value;
-  if (token) await db().delete(schema.ownerSessions).where(eq(schema.ownerSessions.id, sha256Hex(token)));
+  let removed = false;
+  if (token && token.length <= 100) {
+    const rows = await db()
+      .delete(schema.ownerSessions)
+      .where(eq(schema.ownerSessions.id, sha256Hex(token)))
+      .returning({ id: schema.ownerSessions.id });
+    removed = rows.length > 0;
+  }
   await clearSessionCookie();
+  return removed;
 }
 
 /**

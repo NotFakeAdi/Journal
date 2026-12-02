@@ -45,6 +45,7 @@ async function resolveAssetClass(searchParams: PageProps<"/daily">["searchParams
 
 /** Today in the journal's time zone; rendered per request (the page shell is prerendered). */
 async function NewEntryLink({ searchParams }: { searchParams: PageProps<"/daily">["searchParams"] }) {
+  await requireOwnerPage();
   await connection();
   const [{ timeZone }, assetClass] = await Promise.all([loadJournalSettings(), resolveAssetClass(searchParams)]);
   const today = zonedParts(new Date(), timeZone).dateKey;

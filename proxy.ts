@@ -49,5 +49,5 @@ export function proxy(request: NextRequest) {
 
 export const config = {
   // Everything except the entrance, guest shares, media (authorised in its routes), Next internals and static files.
-  matcher: ["/((?!enter|s/|media/|_next/|favicon|icon|apple-icon|manifest|robots).*)"],
+  matcher: ["/((?!(?:enter|favicon\.ico|icon|apple-icon|manifest|robots)(?:[./]|$)|s/|media/|_next/).*)"],
 };
