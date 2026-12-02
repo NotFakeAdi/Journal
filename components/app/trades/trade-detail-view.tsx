@@ -3,6 +3,7 @@ import { TradeMediaGallery } from "@/components/app/media/trade-media-gallery";
 import { MARKET_TYPE_LABELS, SESSION_LABELS, type ForexSession } from "@/lib/journal/constants";
 import type { TradeView } from "@/lib/journal/server/trades";
 import type { MediaItem } from "@/lib/media/service";
+import { notionalFormula, positionMargin, positionNotional, positionText, sizeInputText, type PositionInput } from "./trade-position";
 
 /**
  * Read view of one trade (server-rendered). Every figure is the stored,
@@ -41,6 +42,28 @@ export function TradeDetailView({ view, media, timeZone }: { view: TradeView; me
         })()
       : null;
 
+  const contractSize = view.crypto?.contractSize ?? view.forex?.contractSize ?? view.instrument.contractSize;
+  const position: PositionInput = {
+    assetClass: t.assetClass,
+    quantity: t.quantity,
+    entryPrice: t.entryPrice,
+    contractSize,
+    contractType: view.crypto?.contractType ?? "linear",
+    leverage: view.crypto?.leverage ?? null,
+    quantityUnit: view.instrument.quantityUnit,
+    baseAsset: view.instrument.baseAsset,
+    quoteCurrency: view.instrument.quoteCurrency,
+    pricePrecision: p,
+    sizeInput: t.sizeInput,
+  };
+  const quote = view.instrument.quoteCurrency;
+  const notional = positionNotional(position);
+  const formula = notionalFormula(position);
+  // The stored margin (computed on save from the same snapshot); the live formula only as a fallback.
+  const margin = view.crypto ? (view.crypto.marginUsed ?? positionMargin(position)) : null;
+  const entered = sizeInputText(position);
+  const specDrift = view.crypto && view.crypto.contractSize !== view.instrument.contractSize ? { saved: view.crypto.contractSize, now: view.instrument.contractSize } : null;
+
   const gallery = view.media
     .map((m) => {
       const item = media.get(m.mediaId);
@@ -57,7 +80,7 @@ export function TradeDetailView({ view, media, timeZone }: { view: TradeView; me
         {view.forex ? (
           <Figure label="Pips" value={view.forex.pips != null ? `${view.forex.pips > 0 ? "+" : ""}${plain(view.forex.pips, 1)}` : "—"} />
         ) : (
-          <Figure label="Margin used" value={money(view.crypto?.marginUsed, cur)} />
+          <Figure label="Margin (notional ÷ leverage)" value={money(margin, quote)} />
         )}
         <Figure label="Initial risk" value={money(t.initialRisk, cur)} />
         <Figure label="Risk" value={t.riskPct != null ? `${plain(t.riskPct, 2)}%` : "—"} />
@@ -80,16 +103,39 @@ export function TradeDetailView({ view, media, timeZone }: { view: TradeView; me
               ["Exit", price(t.exitPrice, p)],
               ["Stop loss", price(t.stopLoss, p)],
               ["Take profit", price(t.takeProfit, p)],
-              [view.forex ? "Lots" : `Quantity (${view.instrument.quantityUnit})`, plain(t.quantity)],
+              [
+                "Position",
+                <span key="pos">
+                  <span className="font-mono tabular">{positionText(position)}</span>
+                  {entered ? <span className="meta mt-0.5 block normal-case tracking-normal text-muted">{entered}</span> : null}
+                </span>,
+              ],
+              [
+                `Notional (${view.forex ? "lots" : "qty"} × contract size${position.contractType === "inverse" ? "" : " × entry"})`,
+                <span key="notional">
+                  <span className="font-mono tabular">{money(notional, quote)}</span>
+                  {formula ? <span className="meta mt-0.5 block normal-case tracking-normal text-muted">{formula}</span> : null}
+                </span>,
+              ],
               ...(view.crypto
                 ? ([
                     ["Leverage", view.crypto.leverage != null ? `${plain(view.crypto.leverage)}×` : "—"],
+                    ["Margin (notional ÷ leverage)", view.crypto.leverage != null ? money(margin, quote) : "— (no leverage entered)"],
                     ["Liquidation price", price(view.crypto.liquidationPrice, p)],
                   ] as [string, ReactNode][])
                 : []),
             ]}
           />
-          <p className="meta mt-2 normal-case">Times in {timeZone}.</p>
+          <p className="meta mt-2 normal-case">
+            Times in {timeZone}. Notional and margin are in {quote}, at the contract size saved with this trade ({plain(contractSize)}).
+          </p>
+          {specDrift ? (
+            <p className="mt-2 border-l-2 border-ink pl-3 text-[0.8125rem] text-ink-2">
+              {t.status === "open"
+                ? `The instrument's contract size is now ${plain(specDrift.now)}; this trade was saved with ${plain(specDrift.saved)}. Edit and save the trade (or use “Recalculate open trades” on the Instruments page) to apply it.`
+                : `This ${t.status} trade keeps the contract size it was saved with (${plain(specDrift.saved)}); the instrument's is now ${plain(specDrift.now)}. Closed trades are never recalculated silently.`}
+            </p>
+          ) : null}
         </Block>
 
         <Block title="Result & costs">
@@ -112,9 +158,11 @@ export function TradeDetailView({ view, media, timeZone }: { view: TradeView; me
           <Rows
             rows={[
               ["Strategies", view.strategies.length ? view.strategies.map((s) => s.name).join(", ") : "—"],
-              ["Entry model", t.entryModel || "—"],
+              ["Entry models", <Chips key="em" items={t.entryModels?.length ? t.entryModels : t.entryModel ? [t.entryModel] : []} />],
+              ["Confluences", <Chips key="cf" items={t.confluences ?? []} />],
               ["Market bias", t.marketBias || "—"],
-              ["Timeframe", t.timeframe || "—"],
+              ["Execution timeframe", t.timeframe || "—"],
+              ["Context timeframes", <Chips key="tf" items={t.analysisTimeframes ?? []} />],
               ...(t.assetClass === "forex" ? ([["Session", t.session ? (SESSION_LABELS[t.session as ForexSession] ?? t.session) : "—"]] as [string, ReactNode][]) : []),
             ]}
           />
@@ -128,7 +176,9 @@ export function TradeDetailView({ view, media, timeZone }: { view: TradeView; me
             rows={[
               ["Followed the plan", t.planFollowed === "partial" ? "Partly" : t.planFollowed ? t.planFollowed[0].toUpperCase() + t.planFollowed.slice(1) : "—"],
               ["Followed the rules", t.followedRules === null ? "—" : t.followedRules ? "Yes" : "No"],
-              ["Feeling before / during / after", [t.emotionBefore, t.emotionDuring, t.emotionAfter].map((e) => e || "—").join(" · ")],
+              ["Feeling before", <Chips key="eb" items={splitChips(t.emotionBefore)} />],
+              ["Feeling during", <Chips key="ed" items={splitChips(t.emotionDuring)} />],
+              ["Feeling after", <Chips key="ea" items={splitChips(t.emotionAfter)} />],
               ["Execution", t.executionRating != null ? `${t.executionRating} / 5` : "—"],
               ["Discipline", t.disciplineRating != null ? `${t.disciplineRating} / 5` : "—"],
               ["Mistakes", view.mistakes.length ? view.mistakes.map((m) => m.name).join(", ") : "None tagged"],
@@ -191,6 +241,25 @@ function Figure({ label, value, strong }: { label: string; value: string; strong
       <dt className="label text-muted">{label}</dt>
       <dd className={`mt-1 font-mono tabular text-lg ${strong ? "font-semibold text-ink" : "text-ink-2"}`}>{value}</dd>
     </div>
+  );
+}
+
+/** A feeling field saved as chips joined with ", " → its chips (blanks and repeats dropped). */
+export function splitChips(text: string | null | undefined): string[] {
+  return [...new Set((text ?? "").split(",").map((w) => w.trim()).filter(Boolean))];
+}
+
+/** Labels as small chips; "—" when there are none. */
+export function Chips({ items }: { items: readonly string[] }) {
+  if (!items.length) return <span className="text-muted">—</span>;
+  return (
+    <ul className="flex flex-wrap gap-1.5">
+      {items.map((item) => (
+        <li key={item} className="border border-rule bg-paper-2 px-1.5 py-0.5 text-[0.75rem] leading-tight text-ink">
+          {item}
+        </li>
+      ))}
+    </ul>
   );
 }
 

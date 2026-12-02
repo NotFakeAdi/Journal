@@ -6,6 +6,7 @@
  */
 
 import { z } from "zod";
+import { normalizeCurrency } from "./account-validation";
 import {
   DIRECTIONS,
   FOREX_SESSIONS,
@@ -31,6 +32,64 @@ const nullablePositive = (label: string, example: string) => positive(label, exa
 const nonNegative = (label: string, example: string) => anyNumber(label, example).min(0, { error: `The ${label} can't be negative, e.g. ${example}.` }).nullable().optional();
 const trimmed = (max: number, label: string) => z.string({ error: `The ${label} must be text.` }).trim().max(max, { error: `Keep the ${label} under ${max} characters.` }).default("");
 const rating = (label: string) => z.number({ error: `The ${label} rating must be a whole number from 1 to 5.` }).int({ error: `The ${label} rating must be a whole number from 1 to 5.` }).min(1, { error: `The ${label} rating must be from 1 to 5.` }).max(5, { error: `The ${label} rating must be from 1 to 5.` }).nullable().optional();
+
+/** Trims, drops blanks and removes case-insensitive duplicates, keeping the first spelling and the order. */
+export function dedupeWords(list: readonly string[]): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const raw of list) {
+    const w = raw.trim();
+    if (!w || seen.has(w.toLowerCase())) continue;
+    seen.add(w.toLowerCase());
+    out.push(w);
+  }
+  return out;
+}
+
+/** A list of short labels in the trader's words (entry models, confluences): trimmed, deduped case-insensitively. */
+const wordList = (one: string, many: string, maxItems: number, maxLength: number, example: string) =>
+  z
+    .array(
+      z.string({ error: `Each ${one} must be text, e.g. ${example}.` }).trim().max(maxLength, { error: `Keep each ${one} under ${maxLength} characters.` }),
+      { error: `The ${many} must be a list of words, e.g. ["${example}"].` },
+    )
+    .max(100, { error: `Add at most ${maxItems} ${many}.` })
+    .transform(dedupeWords)
+    .pipe(z.array(z.string()).max(maxItems, { error: `Add at most ${maxItems} ${many}; remove some.` }))
+    .default([]);
+
+export const SIZE_INPUT_UNITS = ["quote", "base"] as const;
+
+/**
+ * How the position size was typed (e.g. 654.91 USD at 59,235.47). Stored as
+ * typed, for display only: `quantity` stays the authoritative size and no
+ * figure is ever recomputed from this.
+ */
+export const sizeInputSchema = z.object({
+  unit: z.enum(SIZE_INPUT_UNITS, { error: "Size entered as: choose the quote currency (e.g. USD) or the instrument's own unit (e.g. BTC)." }),
+  amount: positive("size as entered", "654.91"),
+  currency: z
+    .string({ error: "Size entered as: enter the currency or unit, e.g. USD or BTC." })
+    .trim()
+    .min(1, { error: "Size entered as: enter the currency or unit, e.g. USD or BTC." })
+    .transform(normalizeCurrency)
+    .pipe(z.string().regex(/^[A-Z0-9]{2,12}$/, { error: "Size entered as: use a currency or unit code such as USD, USDT or BTC." })),
+  price: positive("price used to convert the size", "59235.47"),
+});
+export type SizeInput = z.infer<typeof sizeInputSchema>;
+
+/**
+ * The entry-model list and the legacy single `entryModel`, made consistent:
+ * the list wins when it has entries; a caller that sends only `entryModel`
+ * (older forms, CSV import) gets a one-item list. `entryModel` is always the
+ * first of the list (or "").
+ */
+export function resolveEntryModels(input: { entryModels?: readonly string[] | null; entryModel?: string | null }): { entryModels: string[]; entryModel: string } {
+  const list = dedupeWords(input.entryModels ?? []);
+  const legacy = (input.entryModel ?? "").trim();
+  const entryModels = list.length ? list : legacy ? [legacy] : [];
+  return { entryModels, entryModel: entryModels[0] ?? "" };
+}
 
 export const fillInputSchema = z.object({
   side: z.enum(["entry", "exit"], { error: "Each fill is either an entry or an exit." }),
@@ -83,14 +142,25 @@ const tradeBaseSchema = z.object({
 
   timeframe: z.enum([...TIMEFRAMES, ""], { error: `Choose a timeframe from the list (${TIMEFRAMES.join(", ")}).` }).default(""),
   marketBias: trimmed(60, "market bias"),
+  /** Legacy single entry model; the server derives it from `entryModels` (see resolveEntryModels). */
   entryModel: trimmed(80, "entry model"),
+  entryModels: wordList("entry model", "entry models", 10, 80, "OTE"),
+  /** Context timeframes (HTF analysis); `timeframe` stays the execution timeframe. */
+  analysisTimeframes: z
+    .array(z.enum(TIMEFRAMES, { error: `Each context timeframe must be one of ${TIMEFRAMES.join(", ")}.` }), { error: `The context timeframes must be a list, e.g. ["4h", "1D"].` })
+    .max(20, { error: "Choose at most 6 context timeframes." })
+    .transform((list) => [...new Set(list)])
+    .pipe(z.array(z.enum(TIMEFRAMES)).max(6, { error: "Choose at most 6 context timeframes." }))
+    .default([]),
+  confluences: wordList("confluence", "confluences", 20, 60, "FVG"),
+  sizeInput: sizeInputSchema.nullable().default(null),
 
   strategyIds: z.array(id("One of the chosen strategies isn't valid. Choose it again.")).max(20, { error: "Choose at most 20 strategies and setups." }).default([]),
   planFollowed: z.enum(PLAN_FOLLOWED, { error: "Followed the plan: choose yes, no or partly." }).nullable().optional(),
   followedRules: z.boolean({ error: "Followed the rules: choose yes or no." }).nullable().optional(),
-  emotionBefore: trimmed(40, "feeling before"),
-  emotionDuring: trimmed(40, "feeling during"),
-  emotionAfter: trimmed(40, "feeling after"),
+  emotionBefore: trimmed(200, "feeling before"),
+  emotionDuring: trimmed(200, "feeling during"),
+  emotionAfter: trimmed(200, "feeling after"),
   executionRating: rating("execution"),
   disciplineRating: rating("discipline"),
   mistakeTagIds: z.array(id("One of the chosen mistake tags isn't valid. Choose it again.")).max(20, { error: "Choose at most 20 mistake tags." }).default([]),

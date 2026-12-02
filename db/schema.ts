@@ -487,7 +487,20 @@ export const tjTrades = pgTable(
     session: text("session"),
     timeframe: text("timeframe").notNull().default(""),
     marketBias: text("market_bias").notNull().default(""),
+    /** First entry model, kept for older readers; `entryModels` is the full list. */
     entryModel: text("entry_model").notNull().default(""),
+    /** Every entry model used (OTE, liquidity sweep, MSS …), in the trader's words. */
+    entryModels: jsonb("entry_models").$type<string[]>().notNull().default([]),
+    /** Higher/other timeframes used for context; `timeframe` stays the execution timeframe. */
+    analysisTimeframes: jsonb("analysis_timeframes").$type<string[]>().notNull().default([]),
+    /** Confluences present at entry (FVG, order block, SMT, HTF level …). */
+    confluences: jsonb("confluences").$type<string[]>().notNull().default([]),
+    /**
+     * How the size was typed: in the quote currency (e.g. 654.91 USD) or in the
+     * instrument's own unit (coins/contracts/lots). `quantity` is always the
+     * converted amount in the instrument's unit; this records the original.
+     */
+    sizeInput: jsonb("size_input").$type<{ unit: "quote" | "base"; amount: number; currency: string; price: number } | null>(),
     /** yes | no | partial */
     planFollowed: text("plan_followed"),
     followedRules: boolean("followed_rules"),

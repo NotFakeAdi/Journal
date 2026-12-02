@@ -4,6 +4,7 @@ import { Button, Notice, Select } from "@/components/ui/ui";
 import { ASSET_CLASS_LABELS, MEDIA_KIND_LABELS, type TradeMediaKind } from "@/lib/journal/constants";
 import { loadCompareNames, loadRecentTradesForCompare } from "@/lib/journal/server/analytics";
 import { getTradeDetail, type TradeDetail } from "@/lib/journal/server/trades";
+import { positionText, sizeInputText, type PositionInput } from "@/components/app/trades/trade-position";
 
 export type CompareSearchParams = { a?: string; b?: string };
 
@@ -74,7 +75,7 @@ async function Comparison({ aId, bId }: { aId: string; bId: string }) {
         <div key={detail.trade.id} className="space-y-6 bg-paper p-5">
           <Header detail={detail} names={names} />
           <Rows rows={marketContextRows(detail, names)} title="Market context" />
-          <Rows rows={pricesRows(detail)} title="Entry / exit / stop / target" />
+          <Rows rows={pricesRows(detail, names)} title="Entry / exit / stop / target" />
           <Rows rows={ratingRows(detail)} title="Execution &amp; discipline" />
           <Rows rows={resultRows(detail)} title="Result" />
           <Rows rows={psychologyRows(detail)} title="Psychology" />
@@ -127,15 +128,33 @@ function marketContextRows(detail: TradeDetail, names: Awaited<ReturnType<typeof
   return [
     { label: "Setup/strategy", value: strategyNames.map((s) => s.name).join(", ") || "—" },
     { label: "Bias", value: trade.marketBias || "—" },
-    { label: "Timeframe", value: trade.timeframe || "—" },
+    { label: "Execution timeframe", value: trade.timeframe || "—" },
+    { label: "Context timeframes", value: trade.analysisTimeframes?.join(", ") || "—" },
     { label: "Session", value: trade.session ?? "—" },
-    { label: "Entry model / HTF notes", value: trade.entryModel || "—" },
+    { label: "Entry models", value: (trade.entryModels?.length ? trade.entryModels : trade.entryModel ? [trade.entryModel] : []).join(", ") || "—" },
+    { label: "Confluences", value: trade.confluences?.join(", ") || "—" },
   ];
 }
 
-function pricesRows(detail: TradeDetail) {
+function pricesRows(detail: TradeDetail, names: Awaited<ReturnType<typeof loadCompareNames>>) {
   const { trade } = detail;
+  const spec = names.instrumentSpecs.get(trade.instrumentId);
+  const position: PositionInput = {
+    assetClass: trade.assetClass,
+    quantity: trade.quantity,
+    entryPrice: trade.entryPrice,
+    contractSize: detail.crypto?.contractSize ?? detail.forex?.contractSize ?? null,
+    contractType: detail.crypto?.contractType ?? "linear",
+    leverage: detail.crypto?.leverage ?? null,
+    quantityUnit: spec?.quantityUnit,
+    baseAsset: spec?.baseAsset,
+    quoteCurrency: spec?.quoteCurrency,
+    pricePrecision: spec?.pricePrecision,
+    sizeInput: trade.sizeInput,
+  };
   return [
+    { label: "Position", value: positionText(position) },
+    ...(trade.sizeInput ? [{ label: "Size as typed", value: sizeInputText(position)?.replace(/^Entered as /, "") ?? "—" }] : []),
     { label: "Entry", value: formatNumber(trade.entryPrice, 5) },
     { label: "Exit", value: trade.exitPrice === null ? "—" : formatNumber(trade.exitPrice, 5) },
     { label: "Stop", value: trade.stopLoss === null ? "—" : formatNumber(trade.stopLoss, 5) },

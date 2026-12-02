@@ -65,6 +65,8 @@ async function searchTrades(query: string, limit: number): Promise<SearchResult[
       exitReason: schema.tjTrades.exitReason,
       thesis: schema.tjTrades.thesis,
       privateNotes: schema.tjTrades.privateNotes,
+      entryModels: schema.tjTrades.entryModels,
+      confluences: schema.tjTrades.confluences,
       symbol: schema.tjInstruments.symbol,
       displayName: schema.tjInstruments.displayName,
     })
@@ -80,6 +82,9 @@ async function searchTrades(query: string, limit: number): Promise<SearchResult[
         sql`${schema.tjTrades.exitReason} ilike ${pattern}`,
         sql`${schema.tjTrades.thesis} ilike ${pattern}`,
         sql`${schema.tjTrades.privateNotes} ilike ${pattern}`,
+        // Entry models and confluences: any list element matches (element by element, never the JSON text).
+        sql`exists (select 1 from jsonb_array_elements_text(${schema.tjTrades.entryModels}) as em(v) where em.v ilike ${pattern})`,
+        sql`exists (select 1 from jsonb_array_elements_text(${schema.tjTrades.confluences}) as cf(v) where cf.v ilike ${pattern})`,
       ),
     )
     .orderBy(desc(schema.tjTrades.tradeDate), desc(schema.tjTrades.createdAt))
@@ -89,7 +94,19 @@ async function searchTrades(query: string, limit: number): Promise<SearchResult[
     type: "trade" as const,
     id: t.id,
     title: `${t.displayName || t.symbol} · ${t.direction === "long" ? "Long" : "Short"}`,
-    snippet: snippetFrom([t.notes, t.lesson, t.thesis, t.entryReason, t.exitReason, t.privateNotes], query),
+    snippet: snippetFrom(
+      [
+        t.notes,
+        t.lesson,
+        t.thesis,
+        t.entryReason,
+        t.exitReason,
+        t.privateNotes,
+        t.entryModels?.length ? `Entry models: ${t.entryModels.join(", ")}` : "",
+        t.confluences?.length ? `Confluences: ${t.confluences.join(", ")}` : "",
+      ],
+      query,
+    ),
     href: `/${t.assetClass}/trades/${t.id}`,
     date: t.tradeDate,
   }));

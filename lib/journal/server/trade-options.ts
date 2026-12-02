@@ -1,5 +1,5 @@
 import "server-only";
-import { and, asc, desc, eq, inArray, ne } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, ne, sql } from "drizzle-orm";
 import { db, schema } from "@/db";
 import { EMOTION_SUGGESTIONS, ENTRY_MODEL_SUGGESTIONS, MARKET_BIAS_SUGGESTIONS, type AssetClass } from "../constants";
 
@@ -29,8 +29,22 @@ export type TradeOptions = {
   /** What the last trade of this asset class used, so a new trade starts there. */
   defaults: { accountId: string | null; instrumentId: string | null };
   /** Words you've used before (plus your setup names), offered as suggestions only. */
-  vocabulary: { entryModels: string[]; marketBias: string[]; emotions: string[] };
+  vocabulary: { entryModels: string[]; marketBias: string[]; emotions: string[]; confluences: string[] };
 };
+
+/**
+ * Every distinct entry model or confluence saved on a trade (optionally of one
+ * asset class), alphabetically — for suggestions and filter dropdowns.
+ */
+export async function usedLabels(list: "entryModels" | "confluences", assetClass?: AssetClass, limit = 500): Promise<string[]> {
+  const t = schema.tjTrades;
+  const column = list === "entryModels" ? t.entryModels : t.confluences;
+  const where = assetClass ? sql`where ${t.assetClass} = ${assetClass}` : sql``;
+  const res = await db().execute<{ v: string }>(
+    sql`select distinct elem.v as v from ${t} cross join lateral jsonb_array_elements_text(${column}) as elem(v) ${where} order by 1 limit ${limit}`,
+  );
+  return res.rows.map((r) => r.v.trim()).filter(Boolean);
+}
 
 async function usedValues(key: "entryModel" | "marketBias" | "emotionBefore" | "emotionDuring" | "emotionAfter"): Promise<string[]> {
   const column = schema.tjTrades[key];
@@ -95,8 +109,10 @@ export async function loadTradeOptions(assetClass: AssetClass): Promise<TradeOpt
     .orderBy(desc(schema.tjTrades.createdAt))
     .limit(1);
 
-  const [entryModels, biases, before, during, after] = await Promise.all([
+  const [entryModels, entryModelLists, confluences, biases, before, during, after] = await Promise.all([
     usedValues("entryModel"),
+    usedLabels("entryModels"),
+    usedLabels("confluences"),
     usedValues("marketBias"),
     usedValues("emotionBefore"),
     usedValues("emotionDuring"),
@@ -116,9 +132,10 @@ export async function loadTradeOptions(assetClass: AssetClass): Promise<TradeOpt
       instrumentId: last && instruments.some((i) => i.id === last.instrumentId) ? last.instrumentId : (instruments[0]?.id ?? null),
     },
     vocabulary: {
-      entryModels: mergeWords(ENTRY_MODEL_SUGGESTIONS, setupNames, entryModels),
+      entryModels: mergeWords(ENTRY_MODEL_SUGGESTIONS, setupNames, entryModelLists, entryModels),
       marketBias: mergeWords(MARKET_BIAS_SUGGESTIONS, biases),
       emotions: mergeWords(EMOTION_SUGGESTIONS, before, during, after),
+      confluences: mergeWords(confluences),
     },
   };
 }
@@ -128,11 +145,13 @@ export type TradeFilterOptions = {
   instruments: { id: string; symbol: string; assetClass: AssetClass }[];
   strategies: { id: string; name: string }[];
   mistakeTags: { id: string; name: string }[];
+  entryModels: string[];
+  confluences: string[];
 };
 
 /** Filter dropdowns for the combined trade history: everything, active or not (old trades still use them). */
 export async function loadTradeFilterOptions(): Promise<TradeFilterOptions> {
-  const [accounts, instruments, strategies, mistakeTags] = await Promise.all([
+  const [accounts, instruments, strategies, mistakeTags, entryModels, confluences] = await Promise.all([
     db()
       .select({ id: schema.tjAccounts.id, nickname: schema.tjAccounts.nickname, assetClass: schema.tjAccounts.assetClass })
       .from(schema.tjAccounts)
@@ -147,6 +166,8 @@ export async function loadTradeFilterOptions(): Promise<TradeFilterOptions> {
       .from(schema.tjTags)
       .where(eq(schema.tjTags.kind, "mistake"))
       .orderBy(asc(schema.tjTags.name)),
+    usedLabels("entryModels"),
+    usedLabels("confluences"),
   ]);
-  return { accounts, instruments, strategies, mistakeTags };
+  return { accounts, instruments, strategies, mistakeTags, entryModels, confluences };
 }

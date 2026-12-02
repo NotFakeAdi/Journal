@@ -120,3 +120,20 @@ export async function deleteTradeAction(tradeId: string): Promise<ActionResult> 
     return failure(err);
   }
 }
+
+/**
+ * Owner action on an instrument: re-save its OPEN trades with the instrument's
+ * current contract size (one transaction). Closed trades are never changed.
+ */
+export async function recalculateOpenTradesForInstrumentAction(instrumentId: string): Promise<ActionResult<trades.RecalculateResult>> {
+  try {
+    const { user } = await requireOwner();
+    const parsedId = id.parse(instrumentId);
+    const result = await trades.recalculateOpenTradesForInstrument(parsedId);
+    invalidateJournal();
+    await logJournal(user.id, `Recalculated ${result.changed} of ${result.openTrades} open ${result.symbol} trade(s) with contract size ${result.contractSize}`, "instrument", parsedId);
+    return { ok: true, data: result };
+  } catch (err) {
+    return failure(err);
+  }
+}

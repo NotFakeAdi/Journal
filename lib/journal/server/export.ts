@@ -57,6 +57,10 @@ export async function exportTrades(filter: ExportFilter = {}): Promise<Record<st
       timeframe: t.timeframe,
       marketBias: t.marketBias,
       entryModel: t.entryModel,
+      entryModels: t.entryModels,
+      analysisTimeframes: t.analysisTimeframes,
+      confluences: t.confluences,
+      sizeInput: t.sizeInput,
       planFollowed: t.planFollowed,
       followedRules: t.followedRules,
       emotionBefore: t.emotionBefore,
@@ -105,7 +109,21 @@ export async function exportTrades(filter: ExportFilter = {}): Promise<Record<st
     for (const r of m) mistakes.set(r.tradeId, [...(mistakes.get(r.tradeId) ?? []), r.name]);
   }
 
-  return rows.map((r) => serializeDates({ ...r, strategies: (strategies.get(r.id) ?? []).sort().join("; "), mistakes: (mistakes.get(r.id) ?? []).sort().join("; ") }));
+  return rows.map(({ entryModels, analysisTimeframes, confluences, sizeInput, ...r }) =>
+    serializeDates({
+      ...r,
+      // Lists as "; "-separated text, in the order entered; the size as typed in its own columns (quantity stays the real size).
+      entryModels: (entryModels ?? []).join("; "),
+      analysisTimeframes: (analysisTimeframes ?? []).join("; "),
+      confluences: (confluences ?? []).join("; "),
+      sizeEnteredAmount: sizeInput?.amount ?? null,
+      sizeEnteredCurrency: sizeInput?.currency ?? "",
+      sizeEnteredUnit: sizeInput?.unit ?? "",
+      sizeEnteredPrice: sizeInput?.price ?? null,
+      strategies: (strategies.get(r.id) ?? []).sort().join("; "),
+      mistakes: (mistakes.get(r.id) ?? []).sort().join("; "),
+    }),
+  );
 }
 
 export async function exportDailyJournals(assetClass?: AssetClass): Promise<Record<string, unknown>[]> {
@@ -165,7 +183,8 @@ export async function exportTransactions(): Promise<Record<string, unknown>[]> {
 
 /** Identifies a Journal backup file; bump the version whenever its shape changes. */
 export const BACKUP_FORMAT = "journal-backup";
-export const BACKUP_VERSION = 2;
+/** 3: trades carry entryModels, analysisTimeframes, confluences and sizeInput (older backups restore without them). */
+export const BACKUP_VERSION = 3;
 
 /**
  * Every table a backup carries, in an order where each table comes after the

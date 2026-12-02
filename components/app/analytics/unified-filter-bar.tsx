@@ -1,6 +1,7 @@
 import { Button, Select } from "@/components/ui/ui";
 import { FOREX_SESSIONS, SESSION_LABELS, TIMEFRAMES } from "@/lib/journal/constants";
 import type { FilterOptions } from "@/lib/journal/server/analytics";
+import { ContextFilters } from "./filter-bar";
 
 export type UnifiedAnalyticsValues = {
   assetClass?: string;
@@ -17,6 +18,8 @@ export type UnifiedAnalyticsValues = {
   instrumentId?: string;
   session?: string;
   timeframe?: string;
+  entryModel?: string;
+  confluence?: string;
 };
 
 /**
@@ -187,6 +190,8 @@ export function UnifiedFilterBar({
           ))}
         </Select>
       </label>
+
+      <ContextFilters options={options} values={values} />
 
       <Button type="submit" variant="primary" size="sm">
         Apply

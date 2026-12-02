@@ -20,9 +20,15 @@ import { blockingIssues, grossFromNet, round, type CalcIssue } from "@/lib/journ
 import type { FieldIssue } from "@/lib/journal/account-validation";
 import {
   fillKey,
+  formatPlaces,
   issueKeyForServerField,
+  joinTags,
   mediaKey,
+  normalizeTimeframe,
   parseTradeSuggestion,
+  parseTypedNumber,
+  splitTags,
+  TAG_LIMITS,
   tradeIssueLabel,
   validateTrade,
   type FillColumn,
@@ -30,16 +36,31 @@ import {
   type TradeIssueKey,
   type TradeIssues,
 } from "@/lib/journal/trade-validation";
-import { resolvePosition } from "@/lib/journal/calc/fills";
+import { resolvePosition, summarizeFills } from "@/lib/journal/calc/fills";
+import {
+  contractSizeWarning,
+  detectSizeUnit,
+  marginFor,
+  quantityToQuote,
+  quoteAmountFor,
+  quoteToQuantity,
+  roundingMatters,
+  sizeTokens,
+  sizeUnitLabel,
+  sizingNeedsPrice,
+  type SizeUnit,
+  type SizingSpec,
+} from "@/lib/journal/calc/sizing";
 import { calculateForex, forexSpecFromInstrument, needsQuoteRate } from "@/lib/journal/calc/forex";
-import { FOREX_SESSIONS, PLAN_FOLLOWED, SESSION_LABELS, TIMEFRAMES } from "@/lib/journal/constants";
+import { ENTRY_MODEL_SUGGESTIONS, FOREX_SESSIONS, PLAN_FOLLOWED, SESSION_LABELS, TIMEFRAMES } from "@/lib/journal/constants";
 import type { TradeOptions } from "@/lib/journal/server/trade-options";
 import type { MediaItem } from "@/lib/media/service";
 import { TradeMediaEditor } from "@/components/app/media/trade-media-editor";
 import { ErrorSummary, IssueText, useLiveIssues } from "@/components/ui/field-issues";
+import { TagInput } from "@/components/ui/tag-input";
 import { useToast } from "@/components/ui/toast";
 import { Button, ConfirmDialog, cx, Field, Input, Notice, Select, Textarea } from "@/components/ui/ui";
-import { isoToLocalInput, localInputToIso, type FillRow, type TradeFormInitial } from "./trade-form-types";
+import { CONFLUENCE_SUGGESTIONS, isoToLocalInput, localInputToIso, type FillRow, type TradeFormInitial } from "./trade-form-types";
 
 export type { FillRow, TradeFormInitial, TradeMediaRow } from "./trade-form-types";
 
@@ -79,17 +100,30 @@ function signed(value: number | null | undefined, unit = "", places = 2): string
   return `${value > 0 ? "+" : ""}${fmt(value, unit, places)}`;
 }
 
+/** Joins word lists, first spelling wins, without case duplicates. */
+function mergeWords(...lists: readonly (readonly string[])[]): string[] {
+  const seen = new Map<string, string>();
+  for (const list of lists) for (const w of list) if (w.trim() && !seen.has(w.trim().toLowerCase())) seen.set(w.trim().toLowerCase(), w.trim());
+  return [...seen.values()];
+}
+
 type SectionKey = "execution" | "strategy" | "psychology" | "screenshots" | "notes";
 
 const SECTION_OF_FIELD: Record<string, SectionKey> = {
   timeframe: "strategy",
   marketBias: "strategy",
   entryModel: "strategy",
+  entryModels: "strategy",
+  analysisTimeframes: "strategy",
+  confluences: "strategy",
   thesis: "strategy",
   entryReason: "strategy",
   exitReason: "strategy",
   strategyIds: "strategy",
   mistakeTagIds: "psychology",
+  emotionBefore: "psychology",
+  emotionDuring: "psychology",
+  emotionAfter: "psychology",
   executionRating: "psychology",
   disciplineRating: "psychology",
   mae: "psychology",
@@ -168,6 +202,8 @@ export function TradeForm({
   const [dirty, setDirty] = useState(false);
 
   const [serverError, setServerError] = useState<string | null>(null);
+  /** "Read as USD": shown when the typed size named its unit and the switch followed it. */
+  const [sizeNote, setSizeNote] = useState<string | null>(null);
 
   function set<K extends keyof TradeFormInitial>(key: K, value: TradeFormInitial[K]) {
     setForm((f) => ({ ...f, [key]: value }));
@@ -187,6 +223,42 @@ export function TradeForm({
   const accountCurrency = account?.currency ?? "USD";
   const forexSpec = assetClass === "forex" && instrument ? forexSpecFromInstrument(instrument) : null;
   const needsForexRate = !!forexSpec && needsQuoteRate(forexSpec, accountCurrency);
+  const contractType = (instrument?.contractType ?? "linear") as "linear" | "inverse";
+  const fillInputs = form.fills
+    .filter((f) => f.price && f.quantity && f.executedAt)
+    .map((f) => ({ side: f.side, price: num(f.price) ?? 0, quantity: num(f.quantity) ?? 0, fee: num(f.fee) ?? 0 }));
+
+  /* --------------------------------- Size --------------------------------- */
+  // The size is typed as money (the quote currency, e.g. 654.91 USD) or in the
+  // instrument's unit (BTC, contracts, lots). `quantity`, always in the
+  // instrument's unit, is what every figure and the server use.
+  const fillEntry = summarizeFills(fillInputs, contractType).averageEntry;
+  /** The price a size in money converts at: the entry, or the entry fills' average. */
+  const sizePrice = fillEntry ?? num(form.entryPrice) ?? null;
+  const effectiveContractSize = assetClass === "forex" ? (instrument?.contractSize ?? 0) : (num(form.contractSize) ?? instrument?.contractSize ?? 0);
+  const unitLabel = instrument ? sizeUnitLabel(assetClass, instrument.quantityUnit, instrument.baseAsset) : assetClass === "forex" ? "lots" : "units";
+  const quoteCurrency = instrument ? instrument.quoteCurrency.toUpperCase() : accountCurrency;
+  const sizingSpec: SizingSpec | null = instrument
+    ? { kind: assetClass === "forex" ? "forex" : contractType, contractSize: effectiveContractSize, quantityPrecision: instrument.quantityPrecision, quoteCurrency, unitLabel }
+    : null;
+  const tokens = instrument ? sizeTokens({ assetClass, baseAsset: instrument.baseAsset, quoteCurrency: instrument.quoteCurrency, quantityUnit: instrument.quantityUnit }) : null;
+  const sizeUnit: SizeUnit = sizingSpec ? form.sizeUnit : "base";
+  const typedAmount = (() => {
+    const d = tokens ? detectSizeUnit(form.sizeAmount, tokens) : null;
+    const parsed = parseTypedNumber(d?.unit === "quote" ? d.amount : form.sizeAmount, { label: "size" });
+    return parsed && "value" in parsed && parsed.value > 0 ? parsed.value : null;
+  })();
+  const conversion = sizeUnit === "quote" && sizingSpec && typedAmount !== null ? quoteToQuantity(sizingSpec, typedAmount, sizePrice) : null;
+  /** The size in the instrument's unit, whichever unit was typed. */
+  const quantityText = sizeUnit === "quote" ? (conversion?.ok && sizingSpec ? formatPlaces(conversion.quantity, sizingSpec.quantityPrecision) : "") : form.quantity;
+  const sized = { ...form, quantity: quantityText, sizeUnit };
+  const sizeWarning =
+    assetClass === "crypto" && instrument
+      ? contractSizeWarning(
+          { symbol: instrument.symbol, baseAsset: instrument.baseAsset, quantityUnit: instrument.quantityUnit, contractSize: effectiveContractSize },
+          num(form.contractSize) !== undefined && num(form.contractSize) !== instrument.contractSize,
+        )
+      : null;
 
   /* ------------------------------ Live calc ------------------------------ */
   // Same rules as the server (server/trades.ts): fills set the averages and the size,
@@ -195,11 +267,9 @@ export function TradeForm({
     status: form.status,
     entry: num(form.entryPrice) ?? 0,
     exit: form.status === "open" ? null : (num(form.exitPrice) ?? null),
-    quantity: num(form.quantity) ?? 0,
-    fills: form.fills
-      .filter((f) => f.price && f.quantity && f.executedAt)
-      .map((f) => ({ side: f.side, price: num(f.price) ?? 0, quantity: num(f.quantity) ?? 0, fee: num(f.fee) ?? 0 })),
-    contractType: (instrument?.contractType ?? "linear") as "linear" | "inverse",
+    quantity: num(quantityText) ?? 0,
+    fills: fillInputs,
+    contractType,
     quantityPrecision: instrument?.quantityPrecision,
   });
   const forexCommission = round((num(form.commission) ?? 0) + position.fillFees, 8);
@@ -295,20 +365,23 @@ export function TradeForm({
   const allIssues: CalcIssue[] = [...position.issues, ...(cryptoFees?.issues ?? []), ...(result?.issues ?? [])];
   const blocking = blockingIssues(allIssues, form.status);
   const estimatedEntryFee =
-    cryptoSpec && instrument && !form.fees && !form.makerFees && !form.takerFees && num(form.entryPrice) && num(form.quantity)
+    cryptoSpec && instrument && !form.fees && !form.makerFees && !form.takerFees && num(form.entryPrice) && num(quantityText)
       ? (() => {
           const rate = form.entryLiquidity === "maker" ? instrument.makerFeeRate : instrument.takerFeeRate;
-          return typeof rate === "number" ? feeFromRate(cryptoSpec, num(form.entryPrice) as number, num(form.quantity) as number, rate) : null;
+          return typeof rate === "number" ? feeFromRate(cryptoSpec, num(form.entryPrice) as number, num(quantityText) as number, rate) : null;
         })()
       : null;
   const suggestedCommission =
-    assetClass === "forex" && instrument?.commissionPerLot && num(form.quantity) ? round(instrument.commissionPerLot * (num(form.quantity) as number), 2) : null;
+    assetClass === "forex" && instrument?.commissionPerLot && num(quantityText) ? round(instrument.commissionPerLot * (num(quantityText) as number), 2) : null;
+  /** Position value in the quote currency, and the margin it ties up at the entered leverage (crypto). */
+  const notionalValue = sizingSpec ? quantityToQuote(sizingSpec, position.quantity, position.entry || sizePrice) : null;
+  const marginValue = assetClass === "crypto" ? marginFor(notionalValue, num(form.leverage)) : null;
 
   /* ------------------------------ Validation ------------------------------ */
   // Live, per field (lib/journal/trade-validation.ts), fed with what the preview's
   // engine already worked out: the resolved position and every calc issue.
   const settlementMismatch = assetClass === "crypto" && !!instrument && instrument.settlementCurrency.toUpperCase() !== accountCurrency.toUpperCase();
-  const validated = validateTrade(form, {
+  const validated = validateTrade(sized, {
     assetClass,
     instrument: instrument
       ? {
@@ -338,6 +411,7 @@ export function TradeForm({
     position,
     calcIssues: allIssues,
     now,
+    sizing: sizingSpec ? { spec: sizingSpec, price: sizePrice, tokens: tokens ?? undefined } : null,
   });
   const issues: TradeIssues = { ...validated, ...serverIssues };
   const live = useLiveIssues<TradeIssueKey>(issues);
@@ -345,6 +419,15 @@ export function TradeForm({
   /** Applies a suggestion: usually a value for its own field; some act elsewhere (direction, a missing exit fill). */
   const apply = (key: TradeIssueKey) => (value: string) => {
     const action = parseTradeSuggestion(value);
+    if (action?.kind === "sizeAmount") return setSize({ sizeUnit: "quote", sizeAmount: action.value });
+    if (action?.kind === "baseSize") return setSize({ sizeUnit: "base", quantity: action.quantity });
+    if (action?.kind === "setList") {
+      if (key === "emotionBefore" || key === "emotionDuring" || key === "emotionAfter") return set(key, joinTags(action.items));
+      if (key === "entryModels" || key === "analysisTimeframes" || key === "confluences") return set(key, action.items);
+      return;
+    }
+    // Suggestions for the size are quantities in the instrument's unit (the fills' total, the minimum…).
+    if (key === "quantity") return setSize({ sizeUnit: "base", quantity: value });
     if (action?.kind === "direction") return set("direction", action.value);
     if (action?.kind === "status") return set("status", action.value);
     if (action?.kind === "addExitFill") {
@@ -401,7 +484,12 @@ export function TradeForm({
       exitPrice: form.status === "open" ? null : (num(form.exitPrice) ?? position.exit ?? null),
       stopLoss: num(form.stopLoss) ?? null,
       takeProfit: num(form.takeProfit) ?? null,
-      quantity: num(form.quantity) ?? (position.quantity || 0),
+      quantity: num(quantityText) ?? (position.quantity || 0),
+      // What was typed when the size was entered as money; null when it was typed in the instrument's unit.
+      sizeInput:
+        sizeUnit === "quote" && conversion?.ok && typedAmount !== null
+          ? { unit: "quote" as const, amount: typedAmount, currency: quoteCurrency, price: sizePrice ?? position.entry }
+          : null,
       riskBasis: form.riskBasis,
       manualRisk: num(form.manualRisk) ?? null,
       balanceAtEntry: num(form.balanceAtEntry) ?? null,
@@ -411,7 +499,10 @@ export function TradeForm({
       manualGross: num(form.manualGross) ?? null,
       timeframe: form.timeframe as never,
       marketBias: form.marketBias,
-      entryModel: form.entryModel,
+      entryModel: form.entryModels[0] ?? "",
+      entryModels: form.entryModels,
+      analysisTimeframes: form.analysisTimeframes,
+      confluences: form.confluences,
       strategyIds: form.strategyIds,
       planFollowed: form.planFollowed || null,
       followedRules: form.followedRules,
@@ -504,6 +595,28 @@ export function TradeForm({
   }, [dirty]);
 
   /* ------------------------------ Helpers ------------------------------ */
+  function setSize(patch: Partial<Pick<TradeFormInitial, "quantity" | "sizeUnit" | "sizeAmount">>) {
+    setForm((f) => ({ ...f, ...patch }));
+    setDirty(true);
+    clearServerIssue("quantity");
+  }
+  /** Typing in the size field. A unit word or sign ("$654.91", "654.91 usd", "0.011 btc") switches the unit to match, and says so. */
+  function typeSize(text: string) {
+    const d = tokens && sizingSpec ? detectSizeUnit(text, tokens) : null;
+    if (d?.unit) {
+      setSizeNote(`Read as ${d.unit === "quote" ? quoteCurrency : unitLabel} (from “${d.token}”)`);
+      return setSize(d.unit === "quote" ? { sizeUnit: "quote", sizeAmount: d.amount } : { sizeUnit: "base", quantity: d.amount });
+    }
+    setSize(sizeUnit === "quote" ? { sizeAmount: text } : { quantity: text });
+  }
+  /** The unit switch: the same size, shown in the other unit. */
+  function chooseSizeUnit(unit: SizeUnit) {
+    setSizeNote(null);
+    if (unit === sizeUnit || !sizingSpec) return;
+    if (unit === "base") return setSize({ sizeUnit: "base", quantity: quantityText || form.quantity });
+    const q = num(form.quantity);
+    setSize({ sizeUnit: "quote", sizeAmount: (q !== undefined && quoteAmountFor(sizingSpec, q, sizePrice)) || "" });
+  }
   function chooseAccount(id: string) {
     const next = options.accounts.find((a) => a.id === id);
     const active = next?.phases.find((p) => p.status === "active");
@@ -566,7 +679,40 @@ export function TradeForm({
   const toggleSection = (key: SectionKey) => setOpen((o) => ({ ...o, [key]: !o[key] }));
   const sectionHasError = (key: SectionKey) => (Object.keys(live.visible) as TradeIssueKey[]).some((k) => isError(live.visible[k]) && sectionOf(k) === key);
   const newSymbolIssue: FieldIssue | null = newSymbol.trim() && !guessCryptoPair(newSymbol, accountCurrency) ? { message: "Type a pair like ETHUSD or SOL/USDT: the coin, then the currency it's priced in." } : null;
-  const quantityLabel = assetClass === "forex" ? "Lot size" : `Quantity (${instrument?.quantityUnit ?? "units"})`;
+  const entryModelSuggestions = mergeWords(ENTRY_MODEL_SUGGESTIONS, options.vocabulary.entryModels);
+  // Saved feelings are comma-joined lists; offer each word once.
+  const emotionSuggestions = mergeWords(options.vocabulary.emotions.flatMap(splitTags));
+  const priceWord = fillEntry !== null ? "average entry" : "entry";
+  const fmtQty = (n: number) => (sizingSpec ? formatPlaces(n, sizingSpec.quantityPrecision) : String(n));
+  const money = (n: number) => fmt(n, quoteCurrency);
+  /**
+   * When a crypto instrument's contract size isn't 1, a "unit" is a fraction of a coin:
+   * show the real coin amount so "1.1046" is never read as 1.1 BTC.
+   */
+  const realCoins = (q: number) =>
+    sizingSpec && assetClass === "crypto" && sizingSpec.kind !== "inverse" && sizingSpec.contractSize !== 1 && instrument
+      ? ` (each unit is ${formatPlaces(sizingSpec.contractSize, 8).replace(/\.?0+$/, "")} ${instrument.baseAsset}, so = ${formatPlaces(q * sizingSpec.contractSize, 8).replace(/\.?0+$/, "")} ${instrument.baseAsset})`
+      : "";
+  /** The line under the size: the same size in the other unit, always shown. */
+  const sizeConversionLine: ReactNode = !sizingSpec
+    ? `Choose ${assetClass === "forex" ? "a pair" : "an instrument"} to size the position.`
+    : sizeUnit === "quote"
+      ? conversion?.ok
+        ? `= ${fmtQty(conversion.quantity)} ${sizingSpec.contractSize !== 1 && assetClass === "crypto" && sizingSpec.kind !== "inverse" ? "units" : unitLabel}${realCoins(conversion.quantity)}${sizingSpec.kind === "inverse" ? ` at ${fmt(sizingSpec.contractSize, quoteCurrency, 2)} per contract` : ` at ${priceWord} ${fmt(sizePrice, "", instrument?.pricePrecision ?? 2)}`}${
+            roundingMatters(conversion)
+              ? `. Rounded from ${formatPlaces(conversion.raw, Math.min(12, sizingSpec.quantityPrecision + 4))}: worth ${money(conversion.value)}, ${fmt(Math.abs(conversion.difference), quoteCurrency)} ${conversion.difference < 0 ? "less" : "more"} than typed.`
+              : ""
+          }`
+        : sizingNeedsPrice(sizingSpec.kind) && !(sizePrice && sizePrice > 0)
+          ? `Sizing in ${quoteCurrency} needs the entry price first: it converts at the entry price.`
+          : `Type the amount in ${quoteCurrency}; it is converted to ${unitLabel} at the ${sizingSpec.kind === "inverse" ? "contract value" : "entry price"}.`
+      : num(quantityText) !== undefined && (num(quantityText) as number) > 0
+        ? (() => {
+            const v = quantityToQuote(sizingSpec, num(quantityText) as number, sizePrice);
+            if (v === null) return `Enter the entry price to see this size in ${quoteCurrency}.`;
+            return `= ${money(v)}${sizingSpec.kind === "inverse" ? ` at ${fmt(sizingSpec.contractSize, quoteCurrency, 2)} per contract` : ` at ${priceWord} ${fmt(sizePrice, "", instrument?.pricePrecision ?? 2)}`}`;
+          })()
+        : `In ${unitLabel}, or switch to ${quoteCurrency} to enter the position's value.`;
   const priceStep = instrument ? String(10 ** -instrument.pricePrecision) : "any";
 
   /* -------------------------------- Render -------------------------------- */
@@ -716,8 +862,65 @@ export function TradeForm({
                   <Input {...ip("exitPrice")} inputMode="decimal" value={form.exitPrice} onChange={(e) => set("exitPrice", e.target.value)} />
                 </F>
               ) : null}
-              <F field="quantity" label={quantityLabel} htmlFor={fid("quantity")} error={msg("quantity")} hint={instrument?.minQuantity ? `Minimum ${instrument.minQuantity}${instrument.quantityUnit ? ` ${instrument.quantityUnit}` : ""}.` : undefined}>
-                <Input {...ip("quantity")} inputMode="decimal" value={form.quantity} onChange={(e) => set("quantity", e.target.value)} />
+              <F
+                field="quantity"
+                label="Position size"
+                htmlFor={fid("quantity")}
+                error={msg("quantity")}
+                aside={sizeNote ? <span className="text-ink-2">{sizeNote}</span> : undefined}
+                hint={instrument?.minQuantity ? `Minimum ${instrument.minQuantity} ${unitLabel}.` : undefined}
+              >
+                <div className="flex gap-1.5">
+                  <div className="relative min-w-0 flex-1">
+                    <Input
+                      {...ip("quantity")}
+                      inputMode="decimal"
+                      autoComplete="off"
+                      value={sizeUnit === "quote" ? form.sizeAmount : form.quantity}
+                      onChange={(e) => typeSize(e.target.value)}
+                      placeholder={sizeUnit === "quote" ? "e.g. 650" : undefined}
+                      aria-describedby={`${fid("quantity")}-conversion`}
+                      className="pr-14"
+                    />
+                    <span aria-hidden className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-[0.75rem] text-muted">
+                      {sizeUnit === "quote" ? quoteCurrency : unitLabel}
+                    </span>
+                  </div>
+                  {sizingSpec ? (
+                    <div role="radiogroup" aria-label="Size unit" className="flex shrink-0">
+                      {(
+                        [
+                          ["quote", quoteCurrency],
+                          ["base", unitLabel],
+                        ] as const
+                      ).map(([u, label]) => (
+                        <button
+                          key={u}
+                          type="button"
+                          role="radio"
+                          aria-checked={sizeUnit === u}
+                          title={u === "quote" ? `Enter the position's value in ${quoteCurrency}` : `Enter the size in ${unitLabel}`}
+                          onClick={() => chooseSizeUnit(u)}
+                          className={cx(
+                            "h-10 border px-2.5 text-[0.8125rem] font-medium transition-colors first:border-r-0",
+                            sizeUnit === u ? "border-ink bg-ink text-paper" : "border-rule-soft text-ink hover:border-ink",
+                          )}
+                        >
+                          {label}
+                        </button>
+                      ))}
+                    </div>
+                  ) : null}
+                </div>
+                <p id={`${fid("quantity")}-conversion`} className="font-mono text-[0.75rem] leading-snug text-ink-2 tabular">
+                  {sizeConversionLine}
+                </p>
+                {notionalValue !== null ? (
+                  <p className="text-[0.75rem] leading-snug text-muted">
+                    Notional {money(notionalValue)}
+                    {assetClass === "crypto" ? (marginValue !== null ? ` · margin ${money(marginValue)} at ${num(form.leverage)}×` : " · add the leverage to see the margin") : ""}
+                  </p>
+                ) : null}
                 {assetClass === "forex" ? (
                   <div className="mt-1.5 flex gap-1">
                     {[
@@ -725,7 +928,7 @@ export function TradeForm({
                       ["0.1", "Mini"],
                       ["0.01", "Micro"],
                     ].map(([v, l]) => (
-                      <button key={v} type="button" className="label border border-rule-soft px-1.5 py-0.5 hover:border-ink" onClick={() => set("quantity", v)}>
+                      <button key={v} type="button" className="label border border-rule-soft px-1.5 py-0.5 hover:border-ink" onClick={() => setSize({ sizeUnit: "base", quantity: v })}>
                         {l} {v}
                       </button>
                     ))}
@@ -744,6 +947,17 @@ export function TradeForm({
                 </F>
               ) : null}
             </div>
+            {sizeWarning ? (
+              <div className="mt-3">
+                <Notice tone="warning">
+                  {sizeWarning}{" "}
+                  <Link className="underline" href="/instruments">
+                    Fix it on the Instruments page
+                  </Link>
+                  .
+                </Notice>
+              </div>
+            ) : null}
 
             <SubHead>Risk</SubHead>
             <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
@@ -907,8 +1121,8 @@ export function TradeForm({
           {/* ------------------------- Strategy & analysis ------------------------- */}
           <FormSection title="Strategy & analysis" open={open.strategy} onToggle={() => toggleSection("strategy")} flagged={sectionHasError("strategy")}>
             <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-              <F field="timeframe" label="Timeframe">
-                <Select value={form.timeframe} onChange={(e) => set("timeframe", e.target.value)}>
+              <F field="timeframe" label="Execution timeframe" htmlFor={fid("timeframe")} hint="The chart you entered on.">
+                <Select id={fid("timeframe")} value={form.timeframe} onChange={(e) => set("timeframe", e.target.value)}>
                   <option value="">—</option>
                   {TIMEFRAMES.map((t) => (
                     <option key={t} value={t}>
@@ -932,8 +1146,45 @@ export function TradeForm({
               <F field="marketBias" label="Market bias">
                 <SuggestInput value={form.marketBias} onChange={(v) => set("marketBias", v)} suggestions={options.vocabulary.marketBias} maxLength={60} />
               </F>
-              <F field="entryModel" label="Entry model" hint="Suggestions only; write it your way.">
-                <SuggestInput value={form.entryModel} onChange={(v) => set("entryModel", v)} suggestions={options.vocabulary.entryModels} maxLength={80} />
+            </div>
+            <div className="mt-4 grid gap-4 sm:grid-cols-2">
+              <F field="analysisTimeframes" label="Context timeframes" htmlFor={fid("analysisTimeframes")} error={msg("analysisTimeframes")} hint="The higher timeframes you read the context on.">
+                <TagInput
+                  {...ip("analysisTimeframes")}
+                  value={form.analysisTimeframes}
+                  onChange={(v) => set("analysisTimeframes", v)}
+                  suggestions={TIMEFRAMES}
+                  restrict
+                  normalize={normalizeTimeframe}
+                  maxItems={TAG_LIMITS.analysisTimeframes.maxItems}
+                  maxLength={TAG_LIMITS.analysisTimeframes.maxLength}
+                  itemLabel="context timeframe"
+                  placeholder="4h, 1D…"
+                />
+              </F>
+              <F field="entryModels" label="Entry models" htmlFor={fid("entryModels")} error={msg("entryModels")} hint="Enter or comma to add. Suggestions only; write it your way.">
+                <TagInput
+                  {...ip("entryModels")}
+                  value={form.entryModels}
+                  onChange={(v) => set("entryModels", v)}
+                  suggestions={entryModelSuggestions}
+                  maxItems={TAG_LIMITS.entryModels.maxItems}
+                  maxLength={TAG_LIMITS.entryModels.maxLength}
+                  itemLabel="entry model"
+                  placeholder="OTE, liquidity sweep…"
+                />
+              </F>
+              <F field="confluences" label="Confluences" htmlFor={fid("confluences")} error={msg("confluences")} hint="What lined up at the entry." className="sm:col-span-2">
+                <TagInput
+                  {...ip("confluences")}
+                  value={form.confluences}
+                  onChange={(v) => set("confluences", v)}
+                  suggestions={CONFLUENCE_SUGGESTIONS}
+                  maxItems={TAG_LIMITS.confluences.maxItems}
+                  maxLength={TAG_LIMITS.confluences.maxLength}
+                  itemLabel="confluence"
+                  placeholder="FVG, SMT, HTF level…"
+                />
               </F>
             </div>
             <div className="mt-4 space-y-2" data-field="strategyIds">
@@ -996,11 +1247,24 @@ export function TradeForm({
                 </Select>
               </F>
               <div className="hidden lg:block" />
-              {(["emotionBefore", "emotionDuring", "emotionAfter"] as const).map((k) => (
-                <F key={k} field={k} label={k === "emotionBefore" ? "Feeling before" : k === "emotionDuring" ? "Feeling during" : "Feeling after"}>
-                  <SuggestInput value={form[k]} onChange={(v) => set(k, v)} suggestions={options.vocabulary.emotions} maxLength={40} />
-                </F>
-              ))}
+              {(["emotionBefore", "emotionDuring", "emotionAfter"] as const).map((k) => {
+                const when = k === "emotionBefore" ? "before" : k === "emotionDuring" ? "during" : "after";
+                return (
+                  <F key={k} field={k} label={`Feelings ${when}`} htmlFor={fid(k)} error={msg(k)}>
+                    <TagInput
+                      {...ip(k)}
+                      value={splitTags(form[k])}
+                      onChange={(v) => set(k, joinTags(v))}
+                      suggestions={emotionSuggestions}
+                      maxItems={TAG_LIMITS.emotion.maxItems}
+                      maxLength={TAG_LIMITS.emotion.maxLength}
+                      maxJoinedLength={TAG_LIMITS.emotion.maxJoinedLength}
+                      itemLabel={`feeling ${when}`}
+                      itemsLabel={`feelings ${when}`}
+                    />
+                  </F>
+                );
+              })}
               <F field="executionRating" label="Execution (1–5)" error={msg("executionRating")}>
                 <Rating id={fid("executionRating")} value={form.executionRating} onChange={(v) => set("executionRating", v)} label="Execution rating" />
               </F>
@@ -1101,7 +1365,10 @@ export function TradeForm({
                   <PreviewRow label="Pip value" value={fmt(forexResult?.pipValue, accountCurrency)} />
                 </>
               ) : (
-                <PreviewRow label="Margin used" value={fmt(cryptoResult?.marginUsed, accountCurrency)} />
+                <>
+                  <PreviewRow label="Notional" value={fmt(cryptoResult?.notional, quoteCurrency)} />
+                  <PreviewRow label="Margin used" value={fmt(cryptoResult?.marginUsed, quoteCurrency)} />
+                </>
               )}
               <PreviewRow label="Gross P&L" value={signed(result?.gross, accountCurrency)} />
               <PreviewRow label="Net P&L" value={signed(result?.net, accountCurrency)} strong />
@@ -1204,6 +1471,18 @@ export function TradeForm({
 
 function FormSection({ title, open, onToggle, flagged, children }: { title: string; open: boolean; onToggle: () => void; flagged?: boolean; children: ReactNode }) {
   const id = useId();
+  // Clipped while it opens or closes; once open, overflow shows so a chips field's suggestions aren't cut off.
+  const [settled, setSettled] = useState(open);
+  const [prevOpen, setPrevOpen] = useState(open);
+  if (prevOpen !== open) {
+    setPrevOpen(open);
+    if (!open) setSettled(false);
+  }
+  useEffect(() => {
+    if (!open) return;
+    const t = setTimeout(() => setSettled(true), 220);
+    return () => clearTimeout(t);
+  }, [open]);
   return (
     <section className={cx("border bg-paper", flagged ? "border-error/60" : "border-rule-soft")}>
       <h2>
@@ -1218,7 +1497,7 @@ function FormSection({ title, open, onToggle, flagged, children }: { title: stri
         </button>
       </h2>
       <div id={id} className={cx("grid transition-[grid-template-rows] duration-200", open ? "grid-rows-[1fr]" : "grid-rows-[0fr]")}>
-        <div className="overflow-hidden" inert={!open}>
+        <div className={open && settled ? "overflow-visible" : "overflow-hidden"} inert={!open}>
           <div className="border-t border-rule-soft px-5 py-5">{children}</div>
         </div>
       </div>

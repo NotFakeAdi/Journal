@@ -22,9 +22,11 @@ import {
   type CryptoFieldKey,
   type ForexFieldKey,
 } from "@/lib/journal/config-validation";
+import { recalculateOpenTradesForInstrumentAction } from "@/lib/journal/actions/trades";
+import type { FieldIssue } from "@/lib/journal/account-validation";
 import { useToast } from "@/components/ui/toast";
 import { Badge, Button, Checkbox, ConfirmDialog, Dialog, Field, Input, Panel, Select } from "@/components/ui/ui";
-import { ErrorSummary, useLiveIssues } from "@/components/ui/field-issues";
+import { ErrorSummary, IssueText, useLiveIssues } from "@/components/ui/field-issues";
 
 type Instrument = {
   id: string;
@@ -187,6 +189,7 @@ function ForexInstrumentPanel({ instruments }: { instruments: Instrument[] }) {
                       <Button size="sm" variant="ghost" onClick={() => setEditing(i)}>
                         Edit
                       </Button>
+                      <RecalculateOpenTrades instrument={i} />
                       <Button size="sm" variant="ghost" disabled={pending} onClick={() => toggleActive(i)}>
                         {i.active ? "Deactivate" : "Reactivate"}
                       </Button>
@@ -435,6 +438,66 @@ const blankCrypto = {
   active: true,
 };
 
+/**
+ * Amber (saving is allowed): a coin-sized instrument's quantity is already in
+ * coins, so its contract size must be 1. Any other value scales every margin,
+ * notional and risk figure by that factor.
+ */
+export function coinContractSizeIssue(form: { quantityUnit: string; contractSize: string }): FieldIssue | null {
+  const size = Number(form.contractSize);
+  if (form.quantityUnit !== "coins" || !form.contractSize.trim() || !Number.isFinite(size) || size <= 0 || size === 1) return null;
+  const factor = 1 / size;
+  const scale = factor >= 1 ? `${Number(factor.toPrecision(6)).toLocaleString("en-US")}× too small` : `${Number(size.toPrecision(6)).toLocaleString("en-US")}× too large`;
+  return {
+    severity: "warning",
+    message: `A coin-sized instrument should have contract size 1; with ${form.contractSize.trim()} every margin, notional and risk figure is ${scale}.`,
+    suggestion: { label: "Set to 1", value: "1" },
+  };
+}
+
+/** Owner action on one instrument: re-save its open trades with the current contract size. Closed trades are left alone. */
+function RecalculateOpenTrades({ instrument }: { instrument: Instrument }) {
+  const router = useRouter();
+  const toast = useToast();
+  const [open, setOpen] = useState(false);
+  const [pending, start] = useTransition();
+  function run() {
+    start(async () => {
+      const res = await recalculateOpenTradesForInstrumentAction(instrument.id);
+      setOpen(false);
+      if (!res.ok) {
+        toast.show(res.error, "error");
+        return;
+      }
+      const r = res.data;
+      toast.show(
+        r.openTrades
+          ? `${r.symbol}: ${r.changed} of ${r.openTrades} open trade(s) changed with contract size ${r.contractSize}.${r.rederivedFromValue ? ` ${r.rederivedFromValue} entered by value (e.g. in USD) kept the same position value.` : ""} ${r.closedUntouched} closed/cancelled left as saved.`
+          : `${r.symbol} has no open trades; nothing to recalculate. ${r.closedUntouched} closed/cancelled left as saved.`,
+        "success",
+      );
+      router.refresh();
+    });
+  }
+  return (
+    <>
+      <Button size="sm" variant="ghost" disabled={pending} onClick={() => setOpen(true)} title="Recalculate open trades with the new contract size">
+        Recalculate open trades
+      </Button>
+      <ConfirmDialog
+        open={open}
+        onClose={() => setOpen(false)}
+        onConfirm={run}
+        tone="primary"
+        loading={pending}
+        title={`Recalculate open ${instrument.symbol} trades with the new contract size?`}
+        description={`Every OPEN trade of ${instrument.symbol} is re-saved with the instrument's current contract size (${instrument.contractSize}): risk, risk %, planned R:R and margin are recomputed; fees already saved stay as they are. Closed and cancelled trades are never changed. All open trades are updated together, or none.`}
+        confirmLabel="Recalculate open trades"
+      />
+    </>
+  );
+}
+
 function CryptoInstrumentPanel({ instruments }: { instruments: Instrument[] }) {
   const router = useRouter();
   const toast = useToast();
@@ -492,7 +555,14 @@ function CryptoInstrumentPanel({ instruments }: { instruments: Instrument[] }) {
             <tbody>
               {instruments.map((i) => (
                 <tr key={i.id} className="border-b border-rule-soft">
-                  <td className="py-2.5">{i.symbol}</td>
+                  <td className="py-2.5">
+                    {i.symbol}
+                    {coinContractSizeIssue({ quantityUnit: i.quantityUnit, contractSize: String(i.contractSize) }) ? (
+                      <button type="button" onClick={() => setEditing(i)} className="meta mt-0.5 block text-left normal-case tracking-normal text-warning hover:underline">
+                        △ Contract size {i.contractSize} on a coin-sized instrument: fix…
+                      </button>
+                    ) : null}
+                  </td>
                   <td className="py-2.5">{MARKET_TYPE_LABELS[i.marketType] ?? i.marketType}</td>
                   <td className="py-2.5 capitalize">{i.contractType}</td>
                   <td className="py-2.5">{i.settlementCurrency}</td>
@@ -507,6 +577,7 @@ function CryptoInstrumentPanel({ instruments }: { instruments: Instrument[] }) {
                       <Button size="sm" variant="ghost" onClick={() => setEditing(i)}>
                         Edit
                       </Button>
+                      <RecalculateOpenTrades instrument={i} />
                       <Button size="sm" variant="ghost" disabled={pending} onClick={() => toggleActive(i.id, !i.active)}>
                         {i.active ? "Deactivate" : "Reactivate"}
                       </Button>
@@ -570,8 +641,16 @@ function CryptoInstrumentDialog({ instrument, onClose }: { instrument: Instrumen
   );
   const [pending, startPending] = useTransition();
   const fieldId = (key: string) => `${formId}-${key}`;
-  const live = useLiveIssues(validateCryptoInstrumentForm(form));
-  const fieldError = (field: CryptoFieldKey) => (error?.field === field ? error.message : live.message(field, (v) => setForm((f) => ({ ...f, [field]: v }))));
+  const baseIssues = validateCryptoInstrumentForm(form);
+  const coinWarning = baseIssues.contractSize ? null : coinContractSizeIssue(form);
+  const live = useLiveIssues(coinWarning ? { ...baseIssues, contractSize: coinWarning } : baseIssues);
+  const applyFix = (field: CryptoFieldKey) => (v: string) => setForm((f) => ({ ...f, [field]: v }));
+  const fieldError = (field: CryptoFieldKey) =>
+    error?.field === field
+      ? error.message
+      : (live.message(field, applyFix(field)) ??
+        // An existing instrument opened with a wrong size shows the warning straight away, not only after typing.
+        (field === "contractSize" && coinWarning ? <IssueText issue={coinWarning} onApply={applyFix("contractSize")} /> : null));
 
   const contractHint =
     form.contractType === "inverse" ? "USD value per contract for inverse contracts." : "Units of the base asset per contract for linear contracts.";

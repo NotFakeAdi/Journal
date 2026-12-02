@@ -19,7 +19,12 @@ export type AnalyticsSearchParams = {
   direction?: string;
   strategyId?: string;
   instrumentId?: string;
+  entryModel?: string;
+  confluence?: string;
 };
+
+/** Note under every multi-membership breakdown (entry models, confluences). */
+const MULTI_ROW_NOTE = "A trade can appear in several rows (once per entry model or confluence it has), so the rows don't add up to the total.";
 
 export async function AnalyticsPageBody({ assetClass, searchParams, basePath }: { assetClass: AssetClass; searchParams: AnalyticsSearchParams; basePath: string }) {
   const filter = {
@@ -31,12 +36,14 @@ export async function AnalyticsPageBody({ assetClass, searchParams, basePath }: 
     direction: (searchParams.direction as Direction) || undefined,
     strategyId: searchParams.strategyId || undefined,
     instrumentId: assetClass === "crypto" ? searchParams.instrumentId || undefined : undefined,
+    entryModel: searchParams.entryModel || undefined,
+    confluence: searchParams.confluence || undefined,
   };
   const [report, options] = await Promise.all([loadAnalytics(assetClass, filter), loadFilterOptions(assetClass)]);
 
   return (
     <div className="space-y-8">
-      <JournalFilterBar action={basePath} options={options} values={filter} showDirection showStrategy showInstrument={assetClass === "crypto"} />
+      <JournalFilterBar action={basePath} options={options} values={filter} showDirection showStrategy showInstrument={assetClass === "crypto"} showContext />
 
       {report.tradesConsidered === 0 ? (
         <Notice tone="info">
@@ -100,6 +107,15 @@ export async function AnalyticsPageBody({ assetClass, searchParams, basePath }: 
             </Section>
             <Section title="By strategy">
               <GroupTable rows={block.byStrategy} keyLabel="Strategy" currency={block.currency} />
+            </Section>
+          </div>
+
+          <div className="grid gap-8 lg:grid-cols-2">
+            <Section title="By entry model" description={MULTI_ROW_NOTE}>
+              <GroupTable rows={block.byEntryModel} keyLabel="Entry model" currency={block.currency} />
+            </Section>
+            <Section title="By confluence" description={MULTI_ROW_NOTE}>
+              <GroupTable rows={block.byConfluence} keyLabel="Confluence" currency={block.currency} />
             </Section>
           </div>
 
@@ -256,6 +272,8 @@ export async function UnifiedAnalyticsPageBody({ searchParams, basePath }: { sea
     instrumentId: searchParams.instrumentId || undefined,
     session: searchParams.session || undefined,
     timeframe: searchParams.timeframe || undefined,
+    entryModel: searchParams.entryModel || undefined,
+    confluence: searchParams.confluence || undefined,
   };
 
   const eligibleTrades = await countEligibleTrades(assetClass, baseFilter);
@@ -324,6 +342,15 @@ export async function UnifiedAnalyticsPageBody({ searchParams, basePath }: { sea
                 </Section>
                 <Section title="By strategy">
                   <GroupTable rows={block.byStrategy} keyLabel="Strategy" currency={block.currency} />
+                </Section>
+              </div>
+
+              <div className="grid gap-8 lg:grid-cols-2">
+                <Section title="By entry model" description={MULTI_ROW_NOTE}>
+                  <GroupTable rows={block.byEntryModel} keyLabel="Entry model" currency={block.currency} />
+                </Section>
+                <Section title="By confluence" description={MULTI_ROW_NOTE}>
+                  <GroupTable rows={block.byConfluence} keyLabel="Confluence" currency={block.currency} />
                 </Section>
               </div>
 

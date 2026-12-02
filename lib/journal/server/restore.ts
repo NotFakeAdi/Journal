@@ -116,6 +116,7 @@ export function parseBackup(input: unknown): ParsedBackup {
     tables[name] = out;
     if (problems.length >= MAX_PROBLEMS) break;
   }
+  checkTradeContext(tables.tjTrades ?? [], problems);
   if (problems.length) {
     throw new JournalError(`The backup didn't pass validation, so nothing was restored. ${problems.slice(0, 5).join(" ")}${problems.length > 5 ? ` (+${problems.length - 5} more)` : ""}`);
   }
@@ -132,6 +133,43 @@ export function parseBackup(input: unknown): ParsedBackup {
   }
 
   return { version, exportedAt: doc.exportedAt ?? null, tables, ignored: [...ignored].sort() };
+}
+
+/**
+ * Trade context lists (backup format 3+): each must be a list of text, and the
+ * size as typed an object with a unit, amount, currency and price (or empty).
+ * Older backups have none of these: the lists start empty and a saved single
+ * entry model becomes a one-item list (see restoreBackup).
+ */
+function checkTradeContext(rows: Row[], problems: string[]) {
+  const label = BACKUP_TABLE_LABELS.tjTrades;
+  rows.forEach((row, index) => {
+    for (const key of ["entryModels", "analysisTimeframes", "confluences"] as const) {
+      const v = row[key];
+      if (v === undefined) continue;
+      if (!Array.isArray(v) || v.some((x) => typeof x !== "string")) problems.push(`${label} row ${index + 1}, ${key}: must be a list of text.`);
+    }
+    const size = row.sizeInput;
+    if (size !== undefined && size !== null) {
+      const s = size as Record<string, unknown>;
+      const ok =
+        typeof size === "object" &&
+        (s.unit === "quote" || s.unit === "base") &&
+        typeof s.amount === "number" &&
+        Number.isFinite(s.amount) &&
+        typeof s.currency === "string" &&
+        typeof s.price === "number" &&
+        Number.isFinite(s.price);
+      if (!ok) problems.push(`${label} row ${index + 1}, sizeInput: must be empty or { unit: "quote" | "base", amount, currency, price }.`);
+    }
+  });
+}
+
+/** An older backup's trade (no entry-model list): its single entry model becomes a one-item list. */
+function withEntryModelList(r: Row): Row {
+  if (r.entryModels !== undefined) return r;
+  const single = typeof r.entryModel === "string" ? r.entryModel.trim() : "";
+  return { ...r, entryModels: single ? [single] : [] };
 }
 
 /* ------------------------------ Empty check ------------------------------ */
@@ -317,7 +355,7 @@ export async function restoreBackup(parsed: ParsedBackup): Promise<RestoreResult
         tjAccounts: (r) => ({ ...r, firmId: id("tjPropFirms", r.firmId) }),
         tjTransactions: (r) => ({ ...r, firmId: id("tjPropFirms", r.firmId), receiptId: mediaOrNull(r.receiptId) }),
         tjStrategies: (r) => ({ ...r, referenceMedia: mediaList(r.referenceMedia) }),
-        tjTrades: (r) => ({ ...r, instrumentId: id("tjInstruments", r.instrumentId) }),
+        tjTrades: (r) => ({ ...withEntryModelList(r), instrumentId: id("tjInstruments", r.instrumentId) }),
         tjTradeMedia: (r) => {
           const mediaId = mediaOrNull(r.mediaId);
           return mediaId ? { ...r, mediaId } : null;

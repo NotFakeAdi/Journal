@@ -214,7 +214,7 @@ export function validateCryptoInstrumentForm(v: CryptoFormValues): CryptoFieldIs
   if (!v.symbol.trim()) set("symbol", { message: "Give the instrument a symbol, e.g. BTCUSDT." });
 
   set("contractSize", checkPositive(v.contractSize, "contract size"));
-  set("tickSize", checkPositive(v.tickSize, "tick size"));
+  if (v.tickSize.trim()) set("tickSize", checkPositive(v.tickSize, "tick size", { required: false }));
   set("pricePrecision", checkWholeNumber(v.pricePrecision, { required: true, min: 0, max: 10, label: "price precision" }));
   set("quantityPrecision", checkWholeNumber(v.quantityPrecision, { required: true, min: 0, max: 10, label: "quantity precision" }));
   if (v.minQuantity.trim()) set("minQuantity", checkPositive(v.minQuantity, "minimum quantity", { required: false }));

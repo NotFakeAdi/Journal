@@ -231,6 +231,10 @@ describe.skipIf(!TEST_URL)("backup and restore round trip (Postgres)", () => {
       exitLiquidity: "maker",
       funding: -1.2,
       settlementToAccountRate: null,
+      entryModels: ["OTE", "Liquidity sweep"],
+      analysisTimeframes: ["4h", "1D"],
+      confluences: ["FVG", "SMT"],
+      sizeInput: { unit: "quote", amount: 6000, currency: "USDT", price: 60_000 },
     });
     cryptoTradeId = cr.id;
     await db.insert(schema.tjDailyJournals).values({ assetClass: "forex", journalDate: "2026-01-05", htfBias: "Bullish", reflection: "Good day", media: [shot.id] });
@@ -271,7 +275,7 @@ describe.skipIf(!TEST_URL)("backup and restore round trip (Postgres)", () => {
     }
     expect(before.tjTrades).toBe(3);
     expect((backupJson as { format: string; version: number }).format).toBe("journal-backup");
-    expect((backupJson as { version: number }).version).toBe(2);
+    expect((backupJson as { version: number }).version).toBe(3);
   });
 
   it("previews the restore: counts, an empty journal, and the reused EURUSD row", async () => {
@@ -299,7 +303,7 @@ describe.skipIf(!TEST_URL)("backup and restore round trip (Postgres)", () => {
     for (const t of tradesBefore) {
       const a = tradesAfter.find((x) => x.id === t.id);
       expect(a, `trade ${t.id}`).toBeTruthy();
-      for (const k of ["slug", "accountId", "phaseId", "netPnl", "grossPnl", "realizedR", "initialRisk", "riskPct", "plannedRr", "commission", "financing", "session", "thesis", "privateNotes", "externalId", "importBatchId"] as const) {
+      for (const k of ["slug", "accountId", "phaseId", "netPnl", "grossPnl", "realizedR", "initialRisk", "riskPct", "plannedRr", "commission", "financing", "session", "thesis", "privateNotes", "externalId", "importBatchId", "entryModel", "entryModels", "analysisTimeframes", "confluences", "sizeInput"] as const) {
         expect(a![k], `${k} of ${t.slug}`).toEqual(t[k]);
       }
       expect(a!.openedAt.toISOString()).toBe((t.openedAt as Date).toISOString());
@@ -335,6 +339,51 @@ describe.skipIf(!TEST_URL)("backup and restore round trip (Postgres)", () => {
     await expect(restore.restoreBackup(parsed)).rejects.toThrow(/Nothing was restored/);
     const after = await exportServer.exportFullBackup();
     expect(after.tjTrades.length).toBe(3);
+  });
+
+  it("restores an older backup (format 2) that has no entry-model lists, confluences or typed size", async () => {
+    const { schema } = dbmod;
+    const db = dbmod.db();
+    const old = JSON.parse(JSON.stringify(backupJson)) as { version: number; tables: Record<string, Record<string, unknown>[]> };
+    old.version = 2;
+    for (const t of old.tables.tjTrades) {
+      delete t.entryModels;
+      delete t.analysisTimeframes;
+      delete t.confluences;
+      delete t.sizeInput;
+    }
+    // Empty again (fresh install, seeded EURUSD), then restore the old file.
+    for (const table of Object.values(exportServer.BACKUP_TABLES).reverse()) await db.delete(table as never);
+    await db
+      .insert(schema.tjInstruments)
+      .values({ assetClass: "forex", symbol: "EURUSD", displayName: "Euro / US Dollar", baseAsset: "EUR", quoteCurrency: "USD", marketType: "forex", settlementCurrency: "USD", contractSize: 100_000, pipSize: 0.0001 });
+    const parsed = restore.parseBackup(old);
+    expect(parsed.version).toBe(2);
+    const result = await restore.restoreBackup(parsed);
+    expect(result.inserted.tjTrades).toBe(3);
+    const rows = await db.select().from(schema.tjTrades);
+    expect(rows).toHaveLength(3);
+    for (const r of rows) {
+      // The single saved entry model becomes a one-item list; the other new columns start empty.
+      expect(r.entryModels).toEqual(r.entryModel ? [r.entryModel] : []);
+      expect(r.analysisTimeframes).toEqual([]);
+      expect(r.confluences).toEqual([]);
+      expect(r.sizeInput).toBeNull();
+    }
+    // Figures are restored exactly as saved.
+    for (const t of tradesBefore) {
+      const a = rows.find((x) => x.id === t.id)!;
+      expect(a.netPnl).toEqual(t.netPnl);
+      expect(a.quantity).toEqual(t.quantity);
+    }
+  });
+
+  it("rejects a backup whose trade context lists are malformed", () => {
+    const broken = JSON.parse(JSON.stringify(backupJson)) as { tables: { tjTrades: Record<string, unknown>[] } };
+    broken.tables.tjTrades[0].confluences = "FVG";
+    broken.tables.tjTrades[1].sizeInput = { unit: "lots", amount: 1 };
+    expect(() => restore.parseBackup(broken)).toThrow(/confluences: must be a list of text/);
+    expect(() => restore.parseBackup(broken)).toThrow(/sizeInput: must be empty/);
   });
 
   it("rejects files that aren't a valid backup, with the reason", () => {

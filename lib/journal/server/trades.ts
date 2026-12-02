@@ -1,14 +1,14 @@
 import "server-only";
-import { and, asc, desc, eq, gte, ilike, inArray, lte, or, type SQL } from "drizzle-orm";
+import { and, asc, desc, eq, gte, ilike, inArray, lte, ne, or, sql, type AnyColumn, type SQL } from "drizzle-orm";
 import { db, schema, type Database } from "@/db";
-import type { AssetClass, Direction, Publication, TradeStatus } from "../constants";
+import { FOREX_SESSIONS, type AssetClass, type Direction, type Publication, type TradeStatus } from "../constants";
 import { blockingIssues, grossFromNet, round, type CalcIssue } from "../calc/common";
 import { calculateCrypto, resolveCryptoFees, type CryptoSpec } from "../calc/crypto";
 import { calculateForex, forexSpecFromInstrument, type ForexSpec } from "../calc/forex";
 import { resolvePosition } from "../calc/fills";
 import { forexSession, zonedParts } from "../calc/time";
 import { JournalError, loadJournalSettings, uniqueSlug, type Tx } from "./common";
-import { checkTradeTimes, type CryptoTradeInput, type ForexTradeInput } from "../trade-input";
+import { checkTradeTimes, cryptoTradeInputSchema, forexTradeInputSchema, resolveEntryModels, type CryptoTradeInput, type ForexTradeInput, type SizeInput } from "../trade-input";
 
 /**
  * Trade persistence: one transaction per write. Every derived number (P&L,
@@ -27,6 +27,31 @@ import { checkTradeTimes, type CryptoTradeInput, type ForexTradeInput } from "..
  */
 
 type AnyTx = Tx | Database;
+
+/**
+ * The trade-context lists and the size as typed (entry models, context
+ * timeframes, confluences, sizeInput). Optional for older callers; a write
+ * without them stores empty lists (and the legacy `entryModel` as a one-item list).
+ */
+type ContextKeys = "entryModels" | "analysisTimeframes" | "confluences" | "sizeInput";
+export type ForexTradeWrite = Omit<ForexTradeInput, ContextKeys> & Partial<Pick<ForexTradeInput, ContextKeys>>;
+export type CryptoTradeWrite = Omit<CryptoTradeInput, ContextKeys> & Partial<Pick<CryptoTradeInput, ContextKeys>>;
+
+/**
+ * Stored as typed. `sizeInput` is display-only: `quantity` stays the
+ * authoritative size and nothing is ever computed from it.
+ */
+function contextColumns(input: ForexTradeWrite | CryptoTradeWrite) {
+  const { entryModels, entryModel } = resolveEntryModels(input);
+  const size: SizeInput | null = input.sizeInput ?? null;
+  return {
+    entryModel,
+    entryModels,
+    analysisTimeframes: [...(input.analysisTimeframes ?? [])],
+    confluences: [...(input.confluences ?? [])],
+    sizeInput: size ? { unit: size.unit, amount: size.amount, currency: size.currency, price: size.price } : null,
+  };
+}
 
 async function loadAccount(tx: AnyTx, accountId: string, assetClass: AssetClass) {
   const [account] = await tx.select().from(schema.tjAccounts).where(eq(schema.tjAccounts.id, accountId)).limit(1);
@@ -123,15 +148,15 @@ async function writeFills(tx: AnyTx, tradeId: string, fills: ForexTradeInput["fi
 
 export type SaveResult = { id: string; slug: string };
 
-export async function createForexTrade(input: ForexTradeInput): Promise<SaveResult> {
+export async function createForexTrade(input: ForexTradeWrite): Promise<SaveResult> {
   return db().transaction(async (tx) => writeForexTrade(tx, null, input));
 }
 
-export async function updateForexTrade(id: string, input: ForexTradeInput): Promise<SaveResult> {
+export async function updateForexTrade(id: string, input: ForexTradeWrite): Promise<SaveResult> {
   return db().transaction(async (tx) => writeForexTrade(tx, id, input));
 }
 
-async function writeForexTrade(tx: Tx, existingId: string | null, input: ForexTradeInput): Promise<SaveResult> {
+async function writeForexTrade(tx: Tx, existingId: string | null, input: ForexTradeWrite): Promise<SaveResult> {
   const timeIssues = checkTradeTimes(input);
   if (timeIssues.length) throw new JournalError(timeIssues[0].message, timeIssues[0].field);
 
@@ -221,7 +246,7 @@ async function writeForexTrade(tx: Tx, existingId: string | null, input: ForexTr
     session,
     timeframe: input.timeframe,
     marketBias: input.marketBias,
-    entryModel: input.entryModel,
+    ...contextColumns(input),
     planFollowed: input.planFollowed ?? null,
     followedRules: input.followedRules ?? null,
     emotionBefore: input.emotionBefore,
@@ -266,15 +291,15 @@ async function writeForexTrade(tx: Tx, existingId: string | null, input: ForexTr
 
 /* -------------------------------- Crypto --------------------------------- */
 
-export async function createCryptoTrade(input: CryptoTradeInput): Promise<SaveResult> {
+export async function createCryptoTrade(input: CryptoTradeWrite): Promise<SaveResult> {
   return db().transaction(async (tx) => writeCryptoTrade(tx, null, input));
 }
 
-export async function updateCryptoTrade(id: string, input: CryptoTradeInput): Promise<SaveResult> {
+export async function updateCryptoTrade(id: string, input: CryptoTradeWrite): Promise<SaveResult> {
   return db().transaction(async (tx) => writeCryptoTrade(tx, id, input));
 }
 
-async function writeCryptoTrade(tx: Tx, existingId: string | null, input: CryptoTradeInput): Promise<SaveResult> {
+async function writeCryptoTrade(tx: Tx, existingId: string | null, input: CryptoTradeWrite): Promise<SaveResult> {
   const timeIssues = checkTradeTimes(input);
   if (timeIssues.length) throw new JournalError(timeIssues[0].message, timeIssues[0].field);
 
@@ -284,7 +309,15 @@ async function writeCryptoTrade(tx: Tx, existingId: string | null, input: Crypto
   await resolveStrategyAndTagLinks(tx, input.strategyIds, input.mistakeTagIds);
 
   const settings = await loadJournalSettings();
-  const contractSize = input.contractSize && input.contractSize > 0 ? input.contractSize : instrument.contractSize;
+  let contractSize = input.contractSize && input.contractSize > 0 ? input.contractSize : instrument.contractSize;
+  if (existingId && input.status === "open" && contractSize !== instrument.contractSize) {
+    // The edit form sends back the trade's stored contract-size snapshot. An open
+    // trade whose snapshot is unchanged follows the instrument's current spec, so a
+    // corrected instrument fixes the trade on its next save. A different value typed
+    // on the trade is an explicit override and is kept. Closed trades keep theirs.
+    const [stored] = await tx.select({ contractSize: schema.tjCryptoDetails.contractSize }).from(schema.tjCryptoDetails).where(eq(schema.tjCryptoDetails.tradeId, existingId)).limit(1);
+    if (stored && stored.contractSize === contractSize) contractSize = instrument.contractSize;
+  }
   const spec: CryptoSpec = {
     marketType: instrument.marketType as CryptoSpec["marketType"],
     contractType: instrument.contractType as CryptoSpec["contractType"],
@@ -378,7 +411,7 @@ async function writeCryptoTrade(tx: Tx, existingId: string | null, input: Crypto
     session: null,
     timeframe: input.timeframe,
     marketBias: input.marketBias,
-    entryModel: input.entryModel,
+    ...contextColumns(input),
     planFollowed: input.planFollowed ?? null,
     followedRules: input.followedRules ?? null,
     emotionBefore: input.emotionBefore,
@@ -452,12 +485,11 @@ export async function duplicateTrade(id: string): Promise<SaveResult> {
   return db().transaction(async (tx) => {
     const [source] = await tx.select().from(schema.tjTrades).where(eq(schema.tjTrades.id, id)).limit(1);
     if (!source) throw new JournalError("That trade no longer exists.");
-    const [strategies, tags, media, executions] = await Promise.all([
-      tx.select({ strategyId: schema.tjTradeStrategies.strategyId }).from(schema.tjTradeStrategies).where(eq(schema.tjTradeStrategies.tradeId, id)),
-      tx.select({ tagId: schema.tjTradeTags.tagId }).from(schema.tjTradeTags).where(eq(schema.tjTradeTags.tradeId, id)),
-      tx.select().from(schema.tjTradeMedia).where(eq(schema.tjTradeMedia.tradeId, id)),
-      tx.select().from(schema.tjTradeExecutions).where(eq(schema.tjTradeExecutions.tradeId, id)),
-    ]);
+    // One connection inside a transaction: read one after another.
+    const strategies = await tx.select({ strategyId: schema.tjTradeStrategies.strategyId }).from(schema.tjTradeStrategies).where(eq(schema.tjTradeStrategies.tradeId, id));
+    const tags = await tx.select({ tagId: schema.tjTradeTags.tagId }).from(schema.tjTradeTags).where(eq(schema.tjTradeTags.tradeId, id));
+    const media = await tx.select().from(schema.tjTradeMedia).where(eq(schema.tjTradeMedia.tradeId, id));
+    const executions = await tx.select().from(schema.tjTradeExecutions).where(eq(schema.tjTradeExecutions.tradeId, id));
     const detail =
       source.assetClass === "forex"
         ? (await tx.select().from(schema.tjForexDetails).where(eq(schema.tjForexDetails.tradeId, id)).limit(1))[0]
@@ -532,17 +564,30 @@ export type TradeDetail = {
   mistakeTagIds: string[];
 };
 
-export async function getTradeDetail(id: string): Promise<TradeDetail | null> {
-  const [trade] = await db().select().from(schema.tjTrades).where(eq(schema.tjTrades.id, id)).limit(1);
+export async function getTradeDetail(id: string, tx?: Tx): Promise<TradeDetail | null> {
+  const q: AnyTx = tx ?? db();
+  const [trade] = await q.select().from(schema.tjTrades).where(eq(schema.tjTrades.id, id)).limit(1);
   if (!trade) return null;
-  const [forexRows, cryptoRows, executions, media, strategies, tags] = await Promise.all([
-    trade.assetClass === "forex" ? db().select().from(schema.tjForexDetails).where(eq(schema.tjForexDetails.tradeId, id)).limit(1) : Promise.resolve([]),
-    trade.assetClass === "crypto" ? db().select().from(schema.tjCryptoDetails).where(eq(schema.tjCryptoDetails.tradeId, id)).limit(1) : Promise.resolve([]),
-    db().select().from(schema.tjTradeExecutions).where(eq(schema.tjTradeExecutions.tradeId, id)).orderBy(asc(schema.tjTradeExecutions.executedAt)),
-    db().select().from(schema.tjTradeMedia).where(eq(schema.tjTradeMedia.tradeId, id)).orderBy(asc(schema.tjTradeMedia.position)),
-    db().select({ strategyId: schema.tjTradeStrategies.strategyId }).from(schema.tjTradeStrategies).where(eq(schema.tjTradeStrategies.tradeId, id)),
-    db().select({ tagId: schema.tjTradeTags.tagId }).from(schema.tjTradeTags).where(eq(schema.tjTradeTags.tradeId, id)),
-  ]);
+  const reads = [
+    () => (trade.assetClass === "forex" ? q.select().from(schema.tjForexDetails).where(eq(schema.tjForexDetails.tradeId, id)).limit(1) : Promise.resolve([])),
+    () => (trade.assetClass === "crypto" ? q.select().from(schema.tjCryptoDetails).where(eq(schema.tjCryptoDetails.tradeId, id)).limit(1) : Promise.resolve([])),
+    () => q.select().from(schema.tjTradeExecutions).where(eq(schema.tjTradeExecutions.tradeId, id)).orderBy(asc(schema.tjTradeExecutions.executedAt)),
+    () => q.select().from(schema.tjTradeMedia).where(eq(schema.tjTradeMedia.tradeId, id)).orderBy(asc(schema.tjTradeMedia.position)),
+    () => q.select({ strategyId: schema.tjTradeStrategies.strategyId }).from(schema.tjTradeStrategies).where(eq(schema.tjTradeStrategies.tradeId, id)),
+    () => q.select({ tagId: schema.tjTradeTags.tagId }).from(schema.tjTradeTags).where(eq(schema.tjTradeTags.tradeId, id)),
+  ] as const;
+  // Inside a transaction (one connection) the reads run one after another; otherwise in parallel.
+  const results: unknown[] = [];
+  if (tx) for (const read of reads) results.push(await read());
+  else results.push(...(await Promise.all(reads.map((read) => read()))));
+  const [forexRows, cryptoRows, executions, media, strategies, tags] = results as [
+    (typeof schema.tjForexDetails.$inferSelect)[],
+    (typeof schema.tjCryptoDetails.$inferSelect)[],
+    (typeof schema.tjTradeExecutions.$inferSelect)[],
+    (typeof schema.tjTradeMedia.$inferSelect)[],
+    { strategyId: string }[],
+    { tagId: string }[],
+  ];
   return {
     trade,
     forex: forexRows[0] ?? null,
@@ -568,6 +613,10 @@ export type TradeListFilter = {
   to?: string;
   strategyId?: string;
   tagId?: string;
+  /** Trades whose entry-model list contains this exact entry model. */
+  entryModel?: string;
+  /** Trades whose confluence list contains this exact confluence. */
+  confluence?: string;
   q?: string;
   sort?: "date" | "net" | "r" | "instrument" | "account";
   sortDir?: "asc" | "desc";
@@ -606,6 +655,10 @@ export type TradeListRow = {
   session: string | null;
   timeframe: string;
   entryModel: string;
+  entryModels: string[];
+  analysisTimeframes: string[];
+  confluences: string[];
+  sizeInput: SizeInput | null;
   thesis: string;
   lesson: string;
 };
@@ -618,6 +671,16 @@ export type TradeListResult = {
   pages: number;
   totals: { count: number; netByCurrency: Record<string, number>; totalR: number | null };
 };
+
+/** `column @> '["value"]'`: the jsonb list contains this exact value. The value is a bound parameter. */
+export function jsonbContains(column: AnyColumn, value: string): SQL {
+  return sql`${column} @> ${JSON.stringify([value])}::jsonb`;
+}
+
+/** Any element of a jsonb text list matches an ILIKE pattern (a bound parameter; the caller escapes it). */
+export function jsonbAnyIlike(column: AnyColumn, pattern: string): SQL {
+  return sql`exists (select 1 from jsonb_array_elements_text(${column}) as elem(v) where elem.v ilike ${pattern})`;
+}
 
 function buildTradeWhere(filter: TradeListFilter): SQL[] {
   const t = schema.tjTrades;
@@ -632,9 +695,22 @@ function buildTradeWhere(filter: TradeListFilter): SQL[] {
   if (filter.marketType) where.push(eq(schema.tjInstruments.marketType, filter.marketType));
   if (filter.from) where.push(gte(t.tradeDate, filter.from));
   if (filter.to) where.push(lte(t.tradeDate, filter.to));
+  if (filter.entryModel) where.push(jsonbContains(t.entryModels, filter.entryModel));
+  if (filter.confluence) where.push(jsonbContains(t.confluences, filter.confluence));
   if (filter.q) {
     const term = `%${filter.q.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
-    where.push(or(ilike(t.notes, term), ilike(t.lesson, term), ilike(t.thesis, term), ilike(t.entryReason, term), ilike(t.exitReason, term), ilike(t.entryModel, term))!);
+    where.push(
+      or(
+        ilike(t.notes, term),
+        ilike(t.lesson, term),
+        ilike(t.thesis, term),
+        ilike(t.entryReason, term),
+        ilike(t.exitReason, term),
+        ilike(t.entryModel, term),
+        jsonbAnyIlike(t.entryModels, term),
+        jsonbAnyIlike(t.confluences, term),
+      )!,
+    );
   }
   if (filter.strategyId) {
     where.push(
@@ -701,6 +777,10 @@ export async function listTrades(filter: TradeListFilter): Promise<TradeListResu
       session: t.session,
       timeframe: t.timeframe,
       entryModel: t.entryModel,
+      entryModels: t.entryModels,
+      analysisTimeframes: t.analysisTimeframes,
+      confluences: t.confluences,
+      sizeInput: t.sizeInput,
       thesis: t.thesis,
       lesson: t.lesson,
     })
@@ -808,4 +888,169 @@ export async function getTradeView(id: string): Promise<TradeView | null> {
   ]);
   if (!instrument || !account) return null;
   return { ...detail, instrument, account, phaseName: phaseRows[0]?.name ?? null, strategies, mistakes };
+}
+
+/* ------------------------- Instrument recalculation ------------------------ */
+
+/** The trade's stored inputs, as the edit form would send them back (fill fees taken back out of the commission). */
+function baseInputFromDetail(detail: TradeDetail) {
+  const t = detail.trade;
+  const iso = (d: Date | null) => (d ? d.toISOString() : null);
+  return {
+    accountId: t.accountId,
+    phaseId: t.phaseId,
+    direction: t.direction,
+    status: t.status,
+    tradeDate: t.tradeDate,
+    openedAt: t.openedAt.toISOString(),
+    closedAt: iso(t.closedAt),
+    entryPrice: t.entryPrice,
+    exitPrice: t.exitPrice,
+    stopLoss: t.stopLoss,
+    takeProfit: t.takeProfit,
+    quantity: t.quantity,
+    riskBasis: t.riskBasis,
+    manualRisk: t.riskBasis === "manual" ? t.initialRisk : null,
+    balanceAtEntry: t.balanceAtEntry,
+    otherCosts: t.otherCosts,
+    pnlSource: t.pnlSource,
+    manualGross: t.pnlSource === "manual" ? t.grossPnl : t.pnlSource === "manual_net" ? t.netPnl : null,
+    timeframe: t.timeframe,
+    marketBias: t.marketBias,
+    entryModel: t.entryModel,
+    entryModels: t.entryModels,
+    analysisTimeframes: t.analysisTimeframes,
+    confluences: t.confluences,
+    sizeInput: t.sizeInput,
+    strategyIds: detail.strategyIds,
+    planFollowed: t.planFollowed,
+    followedRules: t.followedRules,
+    emotionBefore: t.emotionBefore,
+    emotionDuring: t.emotionDuring,
+    emotionAfter: t.emotionAfter,
+    executionRating: t.executionRating,
+    disciplineRating: t.disciplineRating,
+    mistakeTagIds: detail.mistakeTagIds,
+    thesis: t.thesis,
+    entryReason: t.entryReason,
+    exitReason: t.exitReason,
+    notes: t.notes,
+    lesson: t.lesson,
+    privateNotes: t.privateNotes,
+    mae: t.mae,
+    mfe: t.mfe,
+    media: detail.media.map((m) => ({ mediaId: m.mediaId, kind: m.kind, caption: m.caption, position: m.position })),
+    fills: detail.executions.map((e) => ({ side: e.side, executedAt: e.executedAt.toISOString(), price: e.price, quantity: e.quantity, fee: e.fee, note: e.note })),
+  };
+}
+
+function fillFeesOf(detail: TradeDetail): number {
+  return detail.executions.reduce((sum, e) => sum + (Number.isFinite(e.fee) ? e.fee : 0), 0);
+}
+
+/** A stored trade's inputs, re-validated, ready for writeForexTrade. */
+export function forexInputFromDetail(detail: TradeDetail): ForexTradeInput {
+  const t = detail.trade;
+  const session = (FOREX_SESSIONS as readonly string[]).includes(t.session ?? "") ? t.session : "auto";
+  const parsed = forexTradeInputSchema.safeParse({
+    ...baseInputFromDetail(detail),
+    commission: Math.max(0, round(t.commission - fillFeesOf(detail), 8)),
+    instrumentId: t.instrumentId,
+    session,
+    swap: t.financing,
+    quoteToAccountRate: detail.forex?.quoteToAccountRate ?? null,
+  });
+  if (!parsed.success) throw new JournalError(`Trade ${t.slug} can't be recalculated: ${parsed.error.issues[0]?.message ?? "its saved inputs don't pass validation"} Open and save it once by hand.`);
+  return parsed.data;
+}
+
+/** A stored trade's inputs, re-validated, ready for writeCryptoTrade. Entered fees are kept as saved. */
+export function cryptoInputFromDetail(detail: TradeDetail): CryptoTradeInput {
+  const t = detail.trade;
+  const c = detail.crypto;
+  const parsed = cryptoTradeInputSchema.safeParse({
+    ...baseInputFromDetail(detail),
+    commission: 0,
+    instrumentId: t.instrumentId,
+    contractSize: c?.contractSize ?? null,
+    leverage: c?.leverage ?? null,
+    liquidationPrice: c?.liquidationPrice ?? null,
+    fees: null,
+    makerFees: c?.makerFees ?? null,
+    takerFees: c?.takerFees ?? null,
+    funding: c?.fundingFees ?? t.financing,
+    settlementToAccountRate: c?.settlementToAccountRate ?? null,
+  });
+  if (!parsed.success) throw new JournalError(`Trade ${t.slug} can't be recalculated: ${parsed.error.issues[0]?.message ?? "its saved inputs don't pass validation"} Open and save it once by hand.`);
+  return parsed.data;
+}
+
+/** The figures a contract-size change can move, to tell whether a recalculation changed a trade. */
+function recalcFingerprint(detail: TradeDetail | null): string {
+  if (!detail) return "";
+  const t = detail.trade;
+  return JSON.stringify([
+    t.quantity,
+    t.initialRisk,
+    t.riskPct,
+    t.plannedRr,
+    t.commission,
+    t.grossPnl,
+    t.netPnl,
+    t.realizedR,
+    detail.crypto?.contractSize ?? null,
+    detail.crypto?.marginUsed ?? null,
+    detail.forex?.contractSize ?? null,
+    detail.forex?.pipSize ?? null,
+    detail.forex?.pipValue ?? null,
+  ]);
+}
+
+/** rederivedFromValue: open trades sized in the quote currency whose unit count was recomputed to keep the same position value. */
+export type RecalculateResult = { symbol: string; contractSize: number; openTrades: number; changed: number; closedUntouched: number; rederivedFromValue: number };
+
+/**
+ * Re-saves every OPEN trade of one instrument through the normal write path
+ * (writeForexTrade / writeCryptoTrade), with the instrument's current contract
+ * size, in one transaction: risk, risk %, planned R:R and margin follow the
+ * new spec; fees already saved on the trade are kept as they are (never
+ * re-estimated). Closed and cancelled trades are never touched: their figures
+ * stay as saved, and how many were left alone is reported.
+ */
+export async function recalculateOpenTradesForInstrument(instrumentId: string): Promise<RecalculateResult> {
+  return db().transaction(async (tx) => {
+    const [instrument] = await tx.select().from(schema.tjInstruments).where(eq(schema.tjInstruments.id, instrumentId)).limit(1);
+    if (!instrument) throw new JournalError("That instrument no longer exists.");
+    const t = schema.tjTrades;
+    const open = await tx.select({ id: t.id }).from(t).where(and(eq(t.instrumentId, instrumentId), eq(t.status, "open"))).orderBy(asc(t.openedAt));
+    const others = await tx.select({ id: t.id }).from(t).where(and(eq(t.instrumentId, instrumentId), ne(t.status, "open")));
+
+    let changed = 0;
+    let rederived = 0;
+    for (const { id } of open) {
+      const before = await getTradeDetail(id, tx);
+      if (!before) continue;
+      if (before.trade.assetClass === "crypto") {
+        const input = { ...cryptoInputFromDetail(before), contractSize: instrument.contractSize };
+        // A size typed as a value (e.g. 654.91 USD) means that value: re-derive the unit count for the
+        // new contract size so the position stays the same. A size typed in units (coins/contracts) is
+        // kept as typed. Trades sized by fills keep their fills (re-save them by hand if needed).
+        const typed = before.trade.sizeInput;
+        if (typed?.unit === "quote" && typed.amount > 0 && before.executions.length === 0 && instrument.contractSize > 0) {
+          const inverse = before.crypto?.contractType === "inverse";
+          const units = inverse ? typed.amount / instrument.contractSize : typed.price > 0 ? typed.amount / (typed.price * instrument.contractSize) : null;
+          if (units !== null && Number.isFinite(units) && units > 0) {
+            input.quantity = round(units, instrument.quantityPrecision ?? 8);
+            rederived += 1;
+          }
+        }
+        await writeCryptoTrade(tx, id, input);
+      } else {
+        await writeForexTrade(tx, id, forexInputFromDetail(before));
+      }
+      const after = await getTradeDetail(id, tx);
+      if (recalcFingerprint(before) !== recalcFingerprint(after)) changed += 1;
+    }
+    return { symbol: instrument.symbol, contractSize: instrument.contractSize, openTrades: open.length, changed, closedUntouched: others.length, rederivedFromValue: rederived };
+  });
 }

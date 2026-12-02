@@ -22,6 +22,13 @@
       "when": 1796208863541,
       "tag": "0002_media_objects",
       "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "7",
+      "when": 1796226852974,
+      "tag": "0003_multi_entry_and_size_input",
+      "breakpoints": true
     }
   ]
 }

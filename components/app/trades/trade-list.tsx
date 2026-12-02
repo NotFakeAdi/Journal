@@ -191,12 +191,13 @@ export function TradeList({
                         <dl className="grid gap-x-6 gap-y-1.5 text-[0.8125rem] sm:grid-cols-2 lg:grid-cols-4">
                           <Pair k="Entry → exit" v={`${t.entryPrice.toFixed(t.pricePrecision)} → ${t.exitPrice != null ? t.exitPrice.toFixed(t.pricePrecision) : "—"}`} />
                           <Pair k="Stop / target" v={`${t.stopLoss != null ? t.stopLoss.toFixed(t.pricePrecision) : "—"} / ${t.takeProfit != null ? t.takeProfit.toFixed(t.pricePrecision) : "—"}`} />
-                          <Pair k={t.assetClass === "forex" ? "Lots" : "Quantity"} v={String(t.quantity)} />
+                          <Pair k={t.assetClass === "forex" ? "Lots" : "Quantity"} v={`${t.quantity}${t.sizeInput ? ` (entered as ${t.sizeInput.unit === "quote" ? t.sizeInput.amount.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : t.sizeInput.amount} ${t.sizeInput.currency})` : ""}`} />
                           <Pair k="Risk" v={`${t.initialRisk != null ? money(t.initialRisk, t.currency).replace(/^\+/, "") : "—"}${t.riskPct != null ? ` (${t.riskPct.toFixed(2)}%)` : ""}`} />
                           <Pair k="Planned R:R" v={t.plannedRr != null ? `${t.plannedRr.toFixed(2)}R` : "—"} />
-                          <Pair k="Timeframe" v={t.timeframe || "—"} />
+                          <Pair k="Timeframe" v={`${t.timeframe || "—"}${t.analysisTimeframes?.length ? ` · context ${t.analysisTimeframes.join(", ")}` : ""}`} />
                           {t.assetClass === "forex" ? <Pair k="Session" v={t.session ? (SESSION_LABELS[t.session as ForexSession] ?? t.session) : "—"} /> : null}
-                          <Pair k="Entry model" v={t.entryModel || "—"} />
+                          <Pair k={t.entryModels?.length > 1 ? "Entry models" : "Entry model"} v={(t.entryModels?.length ? t.entryModels : t.entryModel ? [t.entryModel] : []).join(", ") || "—"} />
+                          {t.confluences?.length ? <Pair k="Confluences" v={t.confluences.join(", ")} /> : null}
                           <Pair k="Strategies" v={l?.strategies.join(", ") || "—"} />
                           <Pair k="Mistakes" v={l?.mistakes.join(", ") || "None"} />
                         </dl>

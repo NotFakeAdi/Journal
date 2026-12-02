@@ -7,6 +7,29 @@
  */
 
 import type { TradeMediaKind, FOREX_SESSIONS } from "@/lib/journal/constants";
+import { joinTags, splitTags } from "@/lib/journal/trade-validation";
+
+export { joinTags, splitTags };
+
+/** ICT/SMC confluences offered as suggestions for the confluences chips; anything else can be typed. */
+export const CONFLUENCE_SUGGESTIONS = [
+  "FVG",
+  "Order block",
+  "Breaker",
+  "Liquidity sweep",
+  "MSS",
+  "CISD",
+  "SMT",
+  "OTE",
+  "HTF level",
+  "Premium/Discount",
+  "Session high/low",
+  "Previous day high/low",
+  "Equal highs/lows",
+] as const;
+
+/** How the size was typed (stored with the trade): money in the quote currency, or the instrument's unit. */
+export type SizeInput = { unit: "quote" | "base"; amount: number; currency: string; price: number };
 
 export type TradeMediaRow = { mediaId: string; kind: TradeMediaKind; caption: string; position: number };
 /** `executedAt` (like the form's openedAt/closedAt) is an ISO instant; see isoToLocalInput. */
@@ -25,7 +48,12 @@ export type TradeFormInitial = {
   exitPrice: string;
   stopLoss: string;
   takeProfit: string;
+  /** Always in the instrument's unit (coins, contracts, lots). With sizeUnit "quote" it is derived from sizeAmount. */
   quantity: string;
+  /** Which unit the size field shows: "quote" = money (e.g. USD), "base" = the instrument's unit. */
+  sizeUnit: "quote" | "base";
+  /** The amount typed in the quote currency, when sizeUnit is "quote". */
+  sizeAmount: string;
   riskBasis: "stop_loss" | "manual";
   manualRisk: string;
   balanceAtEntry: string;
@@ -35,10 +63,16 @@ export type TradeFormInitial = {
   manualGross: string;
   timeframe: string;
   marketBias: string;
+  /** @deprecated The first of entryModels; kept for older callers. */
   entryModel: string;
+  entryModels: string[];
+  /** Context timeframes (values from TIMEFRAMES); `timeframe` is the execution timeframe. */
+  analysisTimeframes: string[];
+  confluences: string[];
   strategyIds: string[];
   planFollowed: "" | "yes" | "no" | "partial";
   followedRules: boolean | null;
+  /** Feelings are chips on the form, stored as one text column each: joined with ", ". */
   emotionBefore: string;
   emotionDuring: string;
   emotionAfter: string;
@@ -85,6 +119,8 @@ export function blankTradeForm(accountId = "", instrumentId = ""): TradeFormInit
     stopLoss: "",
     takeProfit: "",
     quantity: "",
+    sizeUnit: "base",
+    sizeAmount: "",
     riskBasis: "stop_loss",
     manualRisk: "",
     balanceAtEntry: "",
@@ -95,6 +131,9 @@ export function blankTradeForm(accountId = "", instrumentId = ""): TradeFormInit
     timeframe: "",
     marketBias: "",
     entryModel: "",
+    entryModels: [],
+    analysisTimeframes: [],
+    confluences: [],
     strategyIds: [],
     planFollowed: "",
     followedRules: null,
@@ -131,6 +170,7 @@ export function blankTradeForm(accountId = "", instrumentId = ""): TradeFormInit
   };
 }
 
+const stringList = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string" && x.trim() !== "") : []);
 const n2s = (v: number | null | undefined): string => (v === null || v === undefined ? "" : String(v));
 /**
  * Times travel as ISO instants (UTC). The form shows them in the browser's own
@@ -204,6 +244,10 @@ export function tradeDetailToFormInitial(detail: {
     timeframe: string;
     marketBias: string;
     entryModel: string;
+    entryModels?: string[] | null;
+    analysisTimeframes?: string[] | null;
+    confluences?: string[] | null;
+    sizeInput?: SizeInput | null;
     planFollowed: "yes" | "no" | "partial" | null;
     followedRules: boolean | null;
     emotionBefore: string;
@@ -239,6 +283,9 @@ export function tradeDetailToFormInitial(detail: {
     stopLoss: n2s(t.stopLoss),
     takeProfit: n2s(t.takeProfit),
     quantity: n2s(t.quantity),
+    // A size typed in money comes back in money, so the switch and the amount are as they were saved.
+    sizeUnit: t.sizeInput?.unit === "quote" ? "quote" : "base",
+    sizeAmount: t.sizeInput?.unit === "quote" ? n2s(t.sizeInput.amount) : "",
     riskBasis: t.riskBasis,
     manualRisk: t.riskBasis === "manual" ? n2s(t.initialRisk) : "",
     balanceAtEntry: n2s(t.balanceAtEntry),
@@ -251,6 +298,9 @@ export function tradeDetailToFormInitial(detail: {
     timeframe: t.timeframe,
     marketBias: t.marketBias,
     entryModel: t.entryModel,
+    entryModels: stringList(t.entryModels).length ? stringList(t.entryModels) : t.entryModel ? [t.entryModel] : [],
+    analysisTimeframes: stringList(t.analysisTimeframes),
+    confluences: stringList(t.confluences),
     strategyIds: detail.strategyIds,
     planFollowed: t.planFollowed ?? "",
     followedRules: t.followedRules,

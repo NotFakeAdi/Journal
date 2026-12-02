@@ -273,3 +273,16 @@ describe("checkSampleRows", () => {
     expect(checkSampleRows(headers, [["", "", ""]], mapping, "ymd")).toEqual([]);
   });
 });
+
+describe("crypto instrument: optional fields", () => {
+  it("tick size may be left blank (it is optional on the server)", async () => {
+    const { validateCryptoInstrumentForm } = await import("@/lib/journal/config-validation");
+    const probe = validateCryptoInstrumentForm as unknown as (v: Record<string, unknown>, ...rest: unknown[]) => Record<string, unknown>;
+    const issues = probe({
+      symbol: "BTCUSD", displayName: "", baseAsset: "BTC", quoteCurrency: "USD", settlementCurrency: "USD",
+      marketType: "perpetual", contractType: "linear", contractSize: "1", tickSize: "", pricePrecision: "1",
+      quantityPrecision: "6", minQuantity: "", makerFeeRate: "", takerFeeRate: "", marginRate: "", quantityUnit: "coins",
+    }, []);
+    expect(issues.tickSize).toBeUndefined();
+  });
+});

@@ -4,12 +4,24 @@ import { formatDateKey, formatMoney, formatNumber, formatPercent, formatPips, fo
 import { MEDIA_KIND_LABELS, SESSION_LABELS, type ForexSession, type TradeMediaKind } from "@/lib/journal/constants";
 import type { SharedMedia, SharedTrade, SharedTradeNotes } from "@/lib/share/types";
 import { GuestSection } from "./report-figures";
+import { positionText, sizeInputText } from "@/components/app/trades/trade-position";
 
 /** Read-only view of one shared trade. Notes and screenshots appear only when the share includes them. */
 export function SharedTradeView({ title, trade, notes, media }: { title: string; trade: SharedTrade; notes: SharedTradeNotes | null; media: SharedMedia[] }) {
   const byKind = new Map<string, SharedMedia[]>();
   for (const m of media) byKind.set(m.kind, [...(byKind.get(m.kind) ?? []), m]);
   const price = (v: number | null) => (v === null ? null : formatNumber(v, trade.assetClass === "forex" ? 5 : 8));
+  // Size line from the stored quantity; the typed size is shown as typed (display only).
+  const sizeView = {
+    assetClass: trade.assetClass,
+    quantity: trade.quantity,
+    entryPrice: trade.entryPrice,
+    contractSize: null,
+    quantityUnit: trade.quantityUnit,
+    baseAsset: trade.baseAsset,
+    sizeInput: trade.sizeInput ?? null,
+  };
+  const entryModels = trade.entryModels?.length ? trade.entryModels : trade.entryModel ? [trade.entryModel] : [];
 
   return (
     <article>
@@ -47,11 +59,13 @@ export function SharedTradeView({ title, trade, notes, media }: { title: string;
           <Field label="Exit" value={trade.exitPrice !== null ? price(trade.exitPrice) : "Open"} />
           <Field label="Stop loss" value={price(trade.stopLoss)} />
           <Field label="Take profit" value={price(trade.takeProfit)} />
-          <Field label="Quantity" value={formatNumber(trade.quantity, 4)} />
+          <Field label="Quantity" value={trade.quantityUnit ? positionText(sizeView) : formatNumber(trade.quantity, 4)} />
+          <Field label="Size as typed" value={sizeInputText(sizeView)?.replace(/^Entered as /, "") ?? null} />
           <Field label="Initial risk" value={trade.initialRisk !== null ? formatMoney(trade.initialRisk, trade.currency, false) : null} />
           <Field label="Risk" value={trade.riskPct !== null ? formatPercent(trade.riskPct, 2) : null} />
           <Field label="Planned R:R" value={trade.plannedRr !== null ? `${formatNumber(trade.plannedRr, 2)}R` : null} />
           <Field label="Timeframe" value={trade.timeframe} />
+          <Field label="Context timeframes" value={trade.analysisTimeframes?.join(", ") || null} />
           <Field label="Session" value={trade.session ? (SESSION_LABELS[trade.session as ForexSession] ?? titleCase(trade.session)) : null} />
           {trade.otherCosts ? <Field label="Other costs" value={formatMoney(-trade.otherCosts, trade.currency, false)} /> : null}
         </dl>
@@ -62,7 +76,8 @@ export function SharedTradeView({ title, trade, notes, media }: { title: string;
           <Field label="Strategy" value={trade.strategies.join(", ") || "—"} />
           <Field label="Setup" value={trade.setups.join(", ") || "—"} />
           <Field label="Market bias" value={trade.marketBias} />
-          <Field label="Entry model" value={trade.entryModel} />
+          <Field label={entryModels.length > 1 ? "Entry models" : "Entry model"} value={entryModels.join(", ")} />
+          <Field label="Confluences" value={trade.confluences?.join(", ") || null} />
         </dl>
       </GuestSection>
 

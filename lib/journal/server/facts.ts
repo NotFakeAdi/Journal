@@ -1,5 +1,5 @@
 import "server-only";
-import { and, asc, eq, gte, inArray, lte, type SQL } from "drizzle-orm";
+import { and, asc, eq, gte, inArray, lte, sql, type SQL } from "drizzle-orm";
 import { cacheLife, cacheTag } from "next/cache";
 import { db, schema } from "@/db";
 import { TAGS } from "@/lib/cache";
@@ -31,6 +31,10 @@ export type FactFilter = {
   setupId?: string;
   session?: string;
   timeframe?: string;
+  /** Trades whose entry-model list contains this exact entry model. */
+  entryModel?: string;
+  /** Trades whose confluence list contains this exact confluence. */
+  confluence?: string;
   /** Only these trades, by id (e.g. the two trades a comparison picks). Combined with other filters. */
   ids?: string[];
   /** Include cancelled and open trades too (they never count in statistics). */
@@ -51,6 +55,10 @@ export type JournalTradeFact = TradeFact & {
   firmName: string | null;
   phaseName: string | null;
   setups: string[];
+  /** Entry models and confluences on the trade (a trade can have several of each). */
+  entryModels: string[];
+  confluences: string[];
+  analysisTimeframes: string[];
   quantity: number;
   leverage: number | null;
   entryPrice: number;
@@ -74,6 +82,9 @@ export async function loadTradeFacts(filter: FactFilter = {}): Promise<JournalTr
   if (filter.direction) where.push(eq(t.direction, filter.direction));
   if (filter.session) where.push(eq(t.session, filter.session));
   if (filter.timeframe) where.push(eq(t.timeframe, filter.timeframe));
+  // jsonb containment with a bound parameter: the list holds this exact value.
+  if (filter.entryModel) where.push(sql`${t.entryModels} @> ${JSON.stringify([filter.entryModel])}::jsonb`);
+  if (filter.confluence) where.push(sql`${t.confluences} @> ${JSON.stringify([filter.confluence])}::jsonb`);
   if (filter.ids?.length) where.push(inArray(t.id, filter.ids));
   if (!filter.includeAll) where.push(eq(t.status, "closed"));
   if (filter.publishedOnly) where.push(eq(t.publication, "published"));
@@ -119,6 +130,9 @@ export async function loadTradeFacts(filter: FactFilter = {}): Promise<JournalTr
       plannedRr: t.plannedRr,
       session: t.session,
       timeframe: t.timeframe,
+      entryModels: t.entryModels,
+      confluences: t.confluences,
+      analysisTimeframes: t.analysisTimeframes,
       planFollowed: t.planFollowed,
       followedRules: t.followedRules,
       emotion: t.emotionBefore,
@@ -208,6 +222,9 @@ export async function loadTradeFacts(filter: FactFilter = {}): Promise<JournalTr
       pips: r.pips,
       session: r.session,
       timeframe: r.timeframe,
+      entryModels: r.entryModels ?? [],
+      confluences: r.confluences ?? [],
+      analysisTimeframes: r.analysisTimeframes ?? [],
       planFollowed: r.planFollowed,
       followedRules: r.followedRules,
       emotion: r.emotion,

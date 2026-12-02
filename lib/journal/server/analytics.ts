@@ -8,6 +8,7 @@ import { economics, type Economics } from "../calc/economics";
 import { completeTotal, convertTotals } from "../calc/fx";
 import { loadJournalSettings } from "./common";
 import { loadTradeFacts, type FactFilter, type JournalTradeFact } from "./facts";
+import { usedLabels } from "./trade-options";
 
 /**
  * Analytics reads: everything on the analytics, journal-overview and
@@ -28,6 +29,10 @@ export type AnalyticsFilter = {
   setupId?: string;
   session?: string;
   timeframe?: string;
+  /** Trades whose entry-model list contains this entry model. */
+  entryModel?: string;
+  /** Trades whose confluence list contains this confluence. */
+  confluence?: string;
   /** Crypto only. */
   instrumentId?: string;
   /** Ignore from/to and take the N most-recently-closed eligible trades instead (e.g. "last 100 trades"). */
@@ -50,6 +55,8 @@ function toFactFilter(assetClass: AnalyticsScope, f: AnalyticsFilter): FactFilte
     setupId: f.setupId,
     session: f.session,
     timeframe: f.timeframe,
+    entryModel: f.entryModel,
+    confluence: f.confluence,
     instrumentId: f.instrumentId,
   };
 }
@@ -96,6 +103,10 @@ export type CurrencyBlock = {
   bySetup: GroupRow[];
   byStrategy: GroupRow[];
   byTimeframe: GroupRow[];
+  /** Multi-membership: a trade with two entry models counts once in each row, so rows don't add up to the total. */
+  byEntryModel: GroupRow[];
+  /** Multi-membership, like byEntryModel. */
+  byConfluence: GroupRow[];
   byEmotion: GroupRow[];
   byMistake: GroupRow[];
   byAccount: GroupRow[];
@@ -186,6 +197,15 @@ function pnlBuckets(facts: TradeFact[]): { key: string; count: number }[] {
   return buckets.map((b) => ({ key: b.key, count: b.count }));
 }
 
+/**
+ * Keys for a multi-label grouping (entry models, confluences): each distinct
+ * label on a trade once, exactly as saved — the same match the entry-model and
+ * confluence filters use (jsonb containment), so a row and its filter agree.
+ */
+function labelKeys(list: readonly string[] | undefined): string[] {
+  return [...new Set((list ?? []).map((w) => w.trim()).filter(Boolean))];
+}
+
 function currencyBlock(assetClass: AnalyticsScope, currency: string, list: JournalTradeFact[], timeZone: string, opts: MetricOptions = {}): CurrencyBlock {
   const summary = summarize(list, opts);
   let cumulative = 0;
@@ -236,6 +256,8 @@ function currencyBlock(assetClass: AnalyticsScope, currency: string, list: Journ
   const bySetup = groupBy(list, (t) => (t as JournalTradeFact).setups ?? [], opts);
   const byStrategy = groupBy(list, (t) => t.strategies ?? [], opts);
   const byTimeframe = groupBy(list, (t) => t.timeframe || null, opts);
+  const byEntryModel = groupBy(list, (t) => labelKeys((t as JournalTradeFact).entryModels), opts);
+  const byConfluence = groupBy(list, (t) => labelKeys((t as JournalTradeFact).confluences), opts);
   const byEmotion = groupBy(list, (t) => t.emotion || null, opts);
   const byMistake = groupBy(list, (t) => t.mistakes ?? [], opts);
   const byAccount = groupBy(list, (t) => (t as JournalTradeFact).accountNickname || t.accountId, opts);
@@ -273,6 +295,8 @@ function currencyBlock(assetClass: AnalyticsScope, currency: string, list: Journ
     bySetup,
     byStrategy,
     byTimeframe,
+    byEntryModel,
+    byConfluence,
     byEmotion,
     byMistake,
     byAccount,
@@ -514,7 +538,19 @@ export async function loadJournalOverview(): Promise<JournalOverview> {
 /** Display names for a trade-comparison page, resolved in bulk so the compare page never joins tables itself. */
 export async function loadCompareNames(ids: { instrumentIds: string[]; accountIds: string[]; strategyIds: string[]; tagIds: string[]; phaseIds: string[] }) {
   const [instruments, accounts, strategies, tags, phases] = await Promise.all([
-    ids.instrumentIds.length ? db().select({ id: schema.tjInstruments.id, symbol: schema.tjInstruments.symbol }).from(schema.tjInstruments).where(inArray(schema.tjInstruments.id, ids.instrumentIds)) : [],
+    ids.instrumentIds.length
+      ? db()
+          .select({
+            id: schema.tjInstruments.id,
+            symbol: schema.tjInstruments.symbol,
+            baseAsset: schema.tjInstruments.baseAsset,
+            quoteCurrency: schema.tjInstruments.quoteCurrency,
+            quantityUnit: schema.tjInstruments.quantityUnit,
+            pricePrecision: schema.tjInstruments.pricePrecision,
+          })
+          .from(schema.tjInstruments)
+          .where(inArray(schema.tjInstruments.id, ids.instrumentIds))
+      : [],
     ids.accountIds.length
       ? db()
           .select({ id: schema.tjAccounts.id, nickname: schema.tjAccounts.nickname, firmName: schema.tjPropFirms.name })
@@ -528,6 +564,8 @@ export async function loadCompareNames(ids: { instrumentIds: string[]; accountId
   ]);
   return {
     instruments: new Map(instruments.map((i) => [i.id, i.symbol])),
+    /** Unit and currencies per instrument, for the position line ("0.01 BTC (≈ 592.35 USDT at …)"). */
+    instrumentSpecs: new Map(instruments.map((i) => [i.id, { baseAsset: i.baseAsset, quoteCurrency: i.quoteCurrency, quantityUnit: i.quantityUnit, pricePrecision: i.pricePrecision }])),
     accounts: new Map(accounts.map((a) => [a.id, { nickname: a.nickname, firmName: a.firmName }])),
     strategies: new Map(strategies.map((s) => [s.id, { name: s.name, kind: s.kind }])),
     tags: new Map(tags.map((t) => [t.id, t.name])),
@@ -557,11 +595,15 @@ export type FilterOptions = {
   phases: { id: string; name: string; accountId: string }[];
   strategies: { id: string; name: string; kind: string }[];
   instruments: { id: string; symbol: string }[];
+  /** Distinct entry models / confluences saved on trades of this scope. */
+  entryModels: string[];
+  confluences: string[];
 };
 
 /** Dropdown data for an analytics/calendar filter bar. Read-only; these tables belong to other engineers. */
 export async function loadFilterOptions(assetClass: AnalyticsScope): Promise<FilterOptions> {
-  const [accounts, firms, strategies, instruments] = await Promise.all([
+  const scope = assetClass === "all" ? undefined : assetClass;
+  const [accounts, firms, strategies, instruments, entryModels, confluences] = await Promise.all([
     assetClass === "all"
       ? db().select({ id: schema.tjAccounts.id, nickname: schema.tjAccounts.nickname, currency: schema.tjAccounts.currency }).from(schema.tjAccounts)
       : db().select({ id: schema.tjAccounts.id, nickname: schema.tjAccounts.nickname, currency: schema.tjAccounts.currency }).from(schema.tjAccounts).where(eq(schema.tjAccounts.assetClass, assetClass)),
@@ -570,10 +612,12 @@ export async function loadFilterOptions(assetClass: AnalyticsScope): Promise<Fil
     assetClass === "all"
       ? db().select({ id: schema.tjInstruments.id, symbol: schema.tjInstruments.symbol }).from(schema.tjInstruments)
       : db().select({ id: schema.tjInstruments.id, symbol: schema.tjInstruments.symbol }).from(schema.tjInstruments).where(eq(schema.tjInstruments.assetClass, assetClass)),
+    usedLabels("entryModels", scope),
+    usedLabels("confluences", scope),
   ]);
   const accountIds = accounts.map((a) => a.id);
   const phases = accountIds.length
     ? await db().select({ id: schema.tjAccountPhases.id, name: schema.tjAccountPhases.name, accountId: schema.tjAccountPhases.accountId }).from(schema.tjAccountPhases).where(inArray(schema.tjAccountPhases.accountId, accountIds))
     : [];
-  return { accounts, firms, phases, strategies, instruments };
+  return { accounts, firms, phases, strategies, instruments, entryModels, confluences };
 }

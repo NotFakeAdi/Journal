@@ -2,7 +2,16 @@ import { describe, expect, it } from "vitest";
 import type { CalcIssue } from "@/lib/journal/calc/common";
 import { resolvePosition } from "@/lib/journal/calc/fills";
 import { checkTradeTimes, cryptoTradeInputSchema, forexTradeInputSchema } from "@/lib/journal/trade-input";
+import { sizeTokens, type SizingSpec } from "@/lib/journal/calc/sizing";
 import {
+  checkQuoteSize,
+  checkTagDraft,
+  checkTagList,
+  joinTags,
+  listSuggestion,
+  normalizeTimeframe,
+  splitTags,
+  TAG_LIMITS,
   formatPlaces,
   issueKeyForServerField,
   parseTradeSuggestion,
@@ -488,5 +497,188 @@ describe("server checks", () => {
     expect(crypto.error?.issues[0].message).toMatch(/Choose the instrument/);
     const rating = forexTradeInputSchema.safeParse({ ...input, entryPrice: 1.08, executionRating: 6 });
     expect(rating.error?.issues[0].message).toMatch(/execution rating must be from 1 to 5/);
+  });
+});
+
+/* --------------------------- size typed in money --------------------------- */
+
+const BTCUSD = { symbol: "BTCUSD", marketType: "perpetual", pricePrecision: 1, quantityPrecision: 6, minQuantity: null, quantityUnit: "coins" };
+const BTC_SIZING: SizingSpec = { kind: "linear", contractSize: 1, quantityPrecision: 6, quoteCurrency: "USD", unitLabel: "BTC" };
+const BTC_TOKENS = sizeTokens({ assetClass: "crypto", baseAsset: "BTC", quoteCurrency: "USD", quantityUnit: "coins" });
+const sizing = (price: number | null, spec: SizingSpec = BTC_SIZING) => ({ spec, price, tokens: BTC_TOKENS });
+
+describe("size typed in money", () => {
+  it("accepts an amount that converts at the entry price", () => {
+    expect(checkQuoteSize("654.91", sizing(59288.1))).toBeNull();
+    // The unit sign is part of how it was typed, not an error.
+    expect(checkQuoteSize("$654.91", sizing(59288.1))).toBeNull();
+  });
+  it("asks for the amount, or nothing when fills size the trade", () => {
+    expect(checkQuoteSize("", sizing(59288.1))?.message).toMatch(/Enter the position size in USD.*switch the unit to BTC/);
+    expect(checkQuoteSize("  ", sizing(59288.1), true)).toBeNull();
+  });
+  it("explains that USD sizing needs the entry price first", () => {
+    expect(checkQuoteSize("654.91", sizing(null))?.message).toMatch(/Sizing in USD needs the entry price first/);
+    // Inverse contracts don't: their contract size is a USD value.
+    expect(checkQuoteSize("1000", sizing(null, { ...BTC_SIZING, kind: "inverse", contractSize: 100, quantityPrecision: 0, unitLabel: "contracts" }))).toBeNull();
+  });
+  it("cleans separators into the amount, not the quantity", () => {
+    const i = checkQuoteSize("1,000", sizing(59288.1));
+    expect(i?.suggestion?.value).toBe("size-amount:1000");
+    expect(parseTradeSuggestion(i!.suggestion!.value)).toEqual({ kind: "sizeAmount", value: "1000" });
+  });
+  it("rejects zero and negatives, suggesting the positive amount", () => {
+    expect(checkQuoteSize("0", sizing(59288.1))?.message).toMatch(/greater than 0/);
+    expect(checkQuoteSize("-650", sizing(59288.1))?.suggestion?.value).toBe("size-amount:650");
+  });
+  it("names a unit that doesn't fit, and moves a BTC size to the BTC unit", () => {
+    expect(checkQuoteSize("650 eur", sizing(59288.1))?.message).toMatch(/“eur” isn't a unit for this instrument/);
+    const base = checkQuoteSize("0.011 btc", sizing(59288.1));
+    expect(base?.suggestion?.value).toBe("base-size:0.011");
+    expect(parseTradeSuggestion("base-size:0.011")).toEqual({ kind: "baseSize", quantity: "0.011" });
+  });
+  it("says when the amount is below the smallest recordable size", () => {
+    // 4 places: 0.50 USD → 0.0000084 BTC rounds to 0; the minimum 0.0001 BTC ≈ 5.93 USD.
+    const i = checkQuoteSize("0.50", sizing(59288.1, { ...BTC_SIZING, quantityPrecision: 4 }));
+    expect(i?.message).toMatch(/0\.50 USD is less than the smallest size.*0\.0001 BTC, about 5\.93 USD/);
+    expect(i?.suggestion?.value).toBe("base-size:0.0001");
+  });
+  it("warns (amber) when rounding to the precision moves the size by 1 % or more", () => {
+    // 2 places: 654.91 ÷ 59,288.1 = 0.01105 → 0.01 BTC = 592.88 USD, 62.03 less (9.5 %).
+    const i = checkQuoteSize("654.91", sizing(59288.1, { ...BTC_SIZING, quantityPrecision: 2 }));
+    expect(i?.severity).toBe("warning");
+    expect(i?.message).toMatch(/becomes 0\.01 BTC, worth 592\.88 USD: 62\.03 less than typed \(9\.5%\)/);
+    // 3 places: 0.42 % off: shown under the field, not a warning.
+    expect(checkQuoteSize("654.91", sizing(59288.1, { ...BTC_SIZING, quantityPrecision: 3 }))).toBeNull();
+  });
+
+  it("validateTrade checks the amount when the size was typed in money", () => {
+    const quote = { sizeUnit: "quote" as const, quantity: "", sizeAmount: "654.91" };
+    const crypto = { assetClass: "crypto" as const, instrument: BTCUSD };
+    // Converted quantity in place: no size issue.
+    expect(check({ ...quote, quantity: "0.011046", entryPrice: "59288.1", exitPrice: "59500", stopLoss: "58000", takeProfit: "61000" }, { ...crypto, sizing: sizing(59288.1) }).quantity).toBeUndefined();
+    // No entry price yet: the size explains why it can't convert, not "enter the quantity".
+    const noPrice = check({ ...quote, entryPrice: "", stopLoss: "", takeProfit: "" }, { ...crypto, sizing: sizing(null) });
+    expect(noPrice.quantity?.message).toMatch(/needs the entry price first/);
+    // Base unit: the amount is ignored.
+    expect(check({ sizeUnit: "base", sizeAmount: "nonsense", quantity: "0.011", entryPrice: "59288.1", exitPrice: "59500", stopLoss: "58000", takeProfit: "61000" }, { ...crypto, sizing: sizing(59288.1) }).quantity).toBeUndefined();
+  });
+
+  it("server errors on sizeInput land on the size field; on entryModel on the entry models", () => {
+    expect(issueKeyForServerField("sizeInput.amount")).toBe("quantity");
+    expect(issueKeyForServerField("entryModel")).toBe("entryModels");
+    expect(issueKeyForServerField("entryModels.3")).toBe("entryModels");
+    expect(issueKeyForServerField("confluences")).toBe("confluences");
+    expect(issueKeyForServerField("emotionAfter")).toBe("emotionAfter");
+  });
+});
+
+/* ------------------------------ chips fields ------------------------------ */
+
+const ENTRY_RULES = { label: "entry model", plural: "entry models", ...TAG_LIMITS.entryModels };
+const TF_RULES = { label: "context timeframe", plural: "context timeframes", ...TAG_LIMITS.analysisTimeframes, allowed: ["1m", "5m", "15m", "1h", "4h", "1D", "1W"], normalize: normalizeTimeframe };
+const EMOTION_RULES = { label: "feeling before", plural: "feelings before", ...TAG_LIMITS.emotion };
+
+describe("chips: the list", () => {
+  it("accepts a clean list", () => {
+    expect(checkTagList(["OTE", "Liquidity sweep"], ENTRY_RULES)).toBeNull();
+    expect(checkTagList([], ENTRY_RULES)).toBeNull();
+  });
+  it("warns about a repeat (any case) and removes it in one click", () => {
+    const i = checkTagList(["OTE", "ote", "FVG"], ENTRY_RULES);
+    expect(i).toMatchObject({ severity: "warning", message: "“ote” is listed twice." });
+    expect(parseTradeSuggestion(i!.suggestion!.value)).toEqual({ kind: "setList", items: ["OTE", "FVG"] });
+  });
+  it("caps the count and the length of each item", () => {
+    const eleven = Array.from({ length: 11 }, (_, n) => `Model ${n + 1}`);
+    const many = checkTagList(eleven, ENTRY_RULES);
+    expect(many?.message).toBe("Keep at most 10 entry models (there are 11).");
+    expect(many?.suggestion?.value).toBe(listSuggestion(eleven.slice(0, 10)));
+    const long = checkTagList(["x".repeat(81)], ENTRY_RULES);
+    expect(long?.message).toMatch(/has 81 characters; keep each entry model to 80/);
+    expect(parseTradeSuggestion(long!.suggestion!.value)).toEqual({ kind: "setList", items: ["x".repeat(80)] });
+  });
+  it("keeps timeframes to the list, fixing near misses", () => {
+    const i = checkTagList(["4H", "daily"], TF_RULES);
+    expect(i?.message).toMatch(/“4H”, “daily” aren't on the list/);
+    expect(i?.suggestion).toEqual({ label: "Use 4h, 1D", value: listSuggestion(["4h", "1D"]) });
+    expect(checkTagList(["4h", "banana"], TF_RULES)?.suggestion).toEqual({ label: "Remove it", value: listSuggestion(["4h"]) });
+  });
+  it("fits feelings into their one text column (40 characters joined)", () => {
+    const i = checkTagList(["Anxious", "Impatient", "Revenge-minded", "Frustrated"], EMOTION_RULES);
+    // "Anxious, Impatient, Revenge-minded, Frustrated" = 46 characters.
+    expect(i?.message).toMatch(/take 46 characters together.*fit in 40/);
+    expect(i?.suggestion?.value).toBe(listSuggestion(["Anxious", "Impatient", "Revenge-minded"]));
+  });
+  it("validateTrade checks every chips field", () => {
+    expect(check({ entryModels: ["OTE", "OTE"] }).entryModels?.severity).toBe("warning");
+    expect(check({ analysisTimeframes: ["2h"] }).analysisTimeframes?.message).toMatch(/isn't on the list/);
+    expect(check({ confluences: Array.from({ length: 21 }, (_, n) => `C${n}`) }).confluences?.message).toMatch(/at most 20 confluences/);
+    expect(check({ emotionDuring: "Calm, calm" }).emotionDuring?.message).toMatch(/listed twice/);
+    expect(check({ entryModels: ["OTE"], analysisTimeframes: ["4h", "1D"], confluences: ["FVG"], emotionBefore: "Calm, Focused" })).not.toHaveProperty("entryModels");
+    expect(tradeIssueLabel("analysisTimeframes")).toBe("Context timeframes");
+  });
+});
+
+describe("chips: what's being typed", () => {
+  it("adds known words in their usual spelling", () => {
+    expect(checkTagDraft(" fvg ", [], { ...ENTRY_RULES, suggestions: ["FVG"] })).toEqual({ value: "FVG" });
+    expect(checkTagDraft("My own model", [], ENTRY_RULES)).toEqual({ value: "My own model" });
+    expect(checkTagDraft("   ", [], ENTRY_RULES)).toEqual({});
+  });
+  it("flags a duplicate (any case) as it is typed", () => {
+    expect(checkTagDraft("ote", ["OTE"], ENTRY_RULES).issue).toMatchObject({ severity: "warning", message: "“ote” is already added." });
+  });
+  it("stops at the limit and offers to shorten a long entry", () => {
+    expect(checkTagDraft("one more", Array.from({ length: 10 }, (_, n) => `m${n}`), ENTRY_RULES).issue?.message).toMatch(/limit of 10 entry models/);
+    const long = checkTagDraft("y".repeat(85), [], ENTRY_RULES).issue;
+    expect(long?.message).toMatch(/to 80 characters \(this has 85\)/);
+    expect(long?.suggestion).toEqual({ label: "Shorten to 80", value: "y".repeat(80) });
+  });
+  it("restricted fields: canonical case, a near-miss fix, shown only on adding", () => {
+    expect(checkTagDraft("1d", [], TF_RULES)).toEqual({ value: "1D" });
+    const near = checkTagDraft("4hr", [], TF_RULES);
+    expect(near.onCommit).toBe(true);
+    expect(near.issue?.suggestion).toEqual({ label: "Use 4h", value: "4h" });
+    expect(checkTagDraft("2h", [], TF_RULES).issue?.message).toMatch(/isn't on the list\. Choose from 1m, 5m/);
+  });
+  it("feelings: refuses one that would overflow the column", () => {
+    expect(checkTagDraft("Revenge-minded", ["Anxious", "Impatient", "Frustrated"], EMOTION_RULES).issue?.message).toMatch(/would take 46 characters together; they fit in 40/);
+  });
+});
+
+describe("timeframe spelling", () => {
+  it.each([
+    ["4H", "4h"],
+    ["4hr", "4h"],
+    ["H4", "4h"],
+    ["240", "4h"],
+    ["60m", "1h"],
+    ["M15", "15m"],
+    ["15 min", "15m"],
+    ["daily", "1D"],
+    ["D", "1D"],
+    ["1440m", "1D"],
+    ["weekly", "1W"],
+    ["1w", "1W"],
+  ])("%s → %s", (input, out) => expect(normalizeTimeframe(input)).toBe(out));
+  it("returns null when it isn't one of the timeframes", () => {
+    expect(normalizeTimeframe("2h")).toBeNull();
+    expect(normalizeTimeframe("banana")).toBeNull();
+    expect(normalizeTimeframe("")).toBeNull();
+  });
+});
+
+describe("feelings stored as text", () => {
+  it("splits on commas and joins with \", \" so the round trip is stable", () => {
+    expect(splitTags("Calm, Focused")).toEqual(["Calm", "Focused"]);
+    expect(splitTags("calm,focused ,")).toEqual(["calm", "focused"]);
+    expect(splitTags("")).toEqual([]);
+    expect(joinTags(["Calm", "Focused"])).toBe("Calm, Focused");
+    expect(joinTags(splitTags("Calm, Focused"))).toBe("Calm, Focused");
+  });
+  it("list suggestions survive the encoding", () => {
+    expect(parseTradeSuggestion(listSuggestion(["A, b", "c"]))).toEqual({ kind: "setList", items: ["A, b", "c"] });
+    expect(parseTradeSuggestion("list:not json")).toBeNull();
   });
 });

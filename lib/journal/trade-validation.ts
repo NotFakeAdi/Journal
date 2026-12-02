@@ -12,7 +12,8 @@ import type { FieldIssue } from "./account-validation";
 import { isRealDate } from "./account-validation";
 import { blockingIssues, round, type CalcIssue } from "./calc/common";
 import { summarizeFills, type ResolvedPosition } from "./calc/fills";
-import { MEDIA_KINDS } from "./constants";
+import { detectSizeUnit, quoteToQuantity, ROUNDING_WARN_PCT, sizingNeedsPrice, type SizeTokens, type SizingSpec } from "./calc/sizing";
+import { MEDIA_KINDS, TIMEFRAMES } from "./constants";
 
 /* --------------------------------- keys ---------------------------------- */
 
@@ -51,6 +52,12 @@ export type TradeFieldKey =
   | "mfe"
   | "strategyIds"
   | "mistakeTagIds"
+  | "entryModels"
+  | "analysisTimeframes"
+  | "confluences"
+  | "emotionBefore"
+  | "emotionDuring"
+  | "emotionAfter"
   | "fills"
   | "media"
   /** An engine issue on a field the form has no input for. */
@@ -74,13 +81,33 @@ export type TradeSuggestionAction =
   | { kind: "direction"; value: "long" | "short" }
   | { kind: "addExitFill"; quantity: string }
   | { kind: "status"; value: "closed" | "open" }
-  | { kind: "swapDates" };
+  | { kind: "swapDates" }
+  /** Replace a chips field's whole list (deduplicated, shortened…). */
+  | { kind: "setList"; items: string[] }
+  /** A cleaned amount for the size typed in the quote currency. */
+  | { kind: "sizeAmount"; value: string }
+  /** Switch the size to the instrument's unit and use this quantity. */
+  | { kind: "baseSize"; quantity: string };
+
+/** Suggestion value that replaces a chips field's list. */
+export const listSuggestion = (items: string[]) => `list:${JSON.stringify(items)}`;
 
 export function parseTradeSuggestion(value: string): TradeSuggestionAction | null {
   if (value === "direction:long" || value === "direction:short") return { kind: "direction", value: value.slice(10) as "long" | "short" };
   if (value.startsWith("add-exit:")) return { kind: "addExitFill", quantity: value.slice(9) };
   if (value === "status:closed" || value === "status:open") return { kind: "status", value: value.slice(7) as "closed" | "open" };
   if (value === "swap-dates") return { kind: "swapDates" };
+  if (value.startsWith("list:")) {
+    try {
+      const items: unknown = JSON.parse(value.slice(5));
+      if (Array.isArray(items) && items.every((i) => typeof i === "string")) return { kind: "setList", items };
+    } catch {
+      return null;
+    }
+    return null;
+  }
+  if (value.startsWith("size-amount:")) return { kind: "sizeAmount", value: value.slice(12) };
+  if (value.startsWith("base-size:")) return { kind: "baseSize", quantity: value.slice(10) };
   return null;
 }
 
@@ -260,6 +287,16 @@ export type TradeValidationValues = {
   settlementToAccountRate: string;
   fills: { side: "entry" | "exit"; executedAt: string; price: string; quantity: string; fee: string }[];
   media: { kind: string; caption: string }[];
+  /** "quote": the size was typed as money (sizeAmount) and `quantity` is its conversion. */
+  sizeUnit?: "quote" | "base";
+  sizeAmount?: string;
+  entryModels?: string[];
+  analysisTimeframes?: string[];
+  confluences?: string[];
+  /** Feelings: chips joined with ", " into one text column each. */
+  emotionBefore?: string;
+  emotionDuring?: string;
+  emotionAfter?: string;
 };
 
 export type TradeInstrumentSpec = {
@@ -286,12 +323,15 @@ export type TradeValidationContext = {
   calcIssues?: readonly CalcIssue[];
   /** Epoch ms; 0 skips the "in the future" checks (e.g. before hydration). */
   now: number;
+  /** For a size typed in the quote currency: how it converts, and at which price (the entry, or the fills' average entry). */
+  sizing?: { spec: SizingSpec; price: number | null; tokens?: SizeTokens } | null;
 };
 
 const FIELD_KEYS = new Set<string>([
   "accountId", "phaseId", "instrumentId", "direction", "status", "tradeDate", "openedAt", "closedAt", "entryPrice", "exitPrice", "stopLoss", "takeProfit", "quantity",
   "contractSize", "manualRisk", "balanceAtEntry", "leverage", "liquidationPrice", "manualGross", "commission", "swap", "fees", "funding", "makerFees", "takerFees",
   "otherCosts", "quoteToAccountRate", "settlementToAccountRate", "executionRating", "disciplineRating", "mae", "mfe", "strategyIds", "mistakeTagIds", "fills", "media",
+  "entryModels", "analysisTimeframes", "confluences", "emotionBefore", "emotionDuring", "emotionAfter",
 ]);
 
 export function isTradeFieldKey(key: string): key is TradeFieldKey {
@@ -314,6 +354,9 @@ export function issueKeyForServerField(path: string | undefined): TradeIssueKey 
     if (Number.isInteger(i) && (col === "kind" || col === "caption")) return mediaKey(i, col);
     return "media";
   }
+  // The size typed in money is shown in the size field; the single entry model is the first chip.
+  if (parts[0] === "sizeInput") return "quantity";
+  if (parts[0] === "entryModel") return "entryModels";
   return FIELD_KEYS.has(parts[0]) ? (parts[0] as TradeFieldKey) : null;
 }
 
@@ -428,6 +471,9 @@ export function validateTrade(v: TradeValidationValues, ctx: TradeValidationCont
   }
 
   /* ----- size ----- */
+  // A size typed in money is checked first: its own problems explain an empty or odd conversion better than "enter the quantity".
+  const quoteSize = v.sizeUnit === "quote" && ctx.sizing ? checkQuoteSize(v.sizeAmount ?? "", ctx.sizing, fillQty !== undefined) : null;
+  if (quoteSize && quoteSize.severity !== "warning") set("quantity", quoteSize);
   const qty = checkPositive(v.quantity, {
     label: sizeWord,
     required: fillQty === undefined,
@@ -447,6 +493,7 @@ export function validateTrade(v: TradeValidationValues, ctx: TradeValidationCont
       suggestion: { label: `Use ${fmtQ(fillQty)}`, value: fmtQ(fillQty) },
     });
   }
+  if (quoteSize?.severity === "warning") set("quantity", quoteSize);
   if (ctx.assetClass === "crypto") {
     set("contractSize", checkPositive(v.contractSize, { label: "contract size", example: "1" }).issue);
     set("leverage", checkPositive(v.leverage, { label: "leverage", example: "10" }).issue);
@@ -591,6 +638,16 @@ export function validateTrade(v: TradeValidationValues, ctx: TradeValidationCont
     else if (m.caption && !caption) set(mediaKey(i, "caption"), { severity: "warning", message: "The caption is only spaces.", suggestion: { label: "Clear it", value: "" } });
   });
 
+  /* ----- chips fields ----- */
+  set("entryModels", checkTagList(v.entryModels ?? [], { label: "entry model", plural: "entry models", ...TAG_LIMITS.entryModels }));
+  set("analysisTimeframes", checkTagList(v.analysisTimeframes ?? [], { label: "context timeframe", plural: "context timeframes", ...TAG_LIMITS.analysisTimeframes, allowed: TIMEFRAMES, normalize: normalizeTimeframe }));
+  set("confluences", checkTagList(v.confluences ?? [], { label: "confluence", plural: "confluences", ...TAG_LIMITS.confluences }));
+  for (const [k, when] of [["emotionBefore", "before"], ["emotionDuring", "during"], ["emotionAfter", "after"]] as const) {
+    const raw = v[k];
+    if (raw === undefined) continue;
+    set(k, checkTagList(splitTags(raw), { label: `feeling ${when}`, plural: `feelings ${when}`, ...TAG_LIMITS.emotion }));
+  }
+
   /* ----- engine issues on fields that had nothing of their own ----- */
   const blocking = new Set(blockingIssues(ctx.calcIssues ?? [], v.status));
   for (const issue of ctx.calcIssues ?? []) {
@@ -639,6 +696,12 @@ export const TRADE_FIELD_LABELS: Record<TradeFieldKey, string> = {
   mfe: "MFE",
   strategyIds: "Strategies",
   mistakeTagIds: "Mistakes",
+  entryModels: "Entry models",
+  analysisTimeframes: "Context timeframes",
+  confluences: "Confluences",
+  emotionBefore: "Feeling before",
+  emotionDuring: "Feeling during",
+  emotionAfter: "Feeling after",
   fills: "Fills",
   media: "Screenshots",
   calc: "Calculation",
@@ -669,4 +732,217 @@ export function validateTradeFilters(v: { from: string; to: string }, today: str
     out.from = { severity: "warning", message: "The start date is in the future, so no trade can match yet.", suggestion: { label: `Use today (${today})`, value: today } };
   }
   return out;
+}
+
+/* --------------------------- size typed in money --------------------------- */
+
+const money = (n: number) => n.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+
+/** The size typed in the quote currency (e.g. 654.91 USD): a number, positive, convertible at the entry price. */
+export function checkQuoteSize(input: string, sizing: { spec: SizingSpec; price: number | null; tokens?: SizeTokens }, fromFills = false): FieldIssue | null {
+  const { spec, price, tokens } = sizing;
+  const cur = spec.quoteCurrency.toUpperCase();
+  const unit = spec.unitLabel;
+  const empty: FieldIssue | null = fromFills ? null : { message: `Enter the position size in ${cur}, e.g. 650, or switch the unit to ${unit}.` };
+  let text = input.trim();
+  if (!text) return empty;
+  if (tokens) {
+    const d = detectSizeUnit(text, tokens);
+    if (d.unknown) return { message: `“${d.unknown}” isn't a unit for this instrument. Enter the size in ${cur}, or switch the unit to ${unit}.` };
+    if (d.unit === "base") {
+      return d.amount
+        ? { message: `That size is in ${unit}, not ${cur}.`, suggestion: { label: `Use ${d.amount} ${unit}`, value: `base-size:${d.amount}` } }
+        : { message: `Switch the unit to ${unit} to enter the size in ${unit}.` };
+    }
+    if (d.unit === "quote") text = d.amount;
+  }
+  const parsed = parseTypedNumber(text, { label: `size in ${cur}`, example: "654.91" });
+  if (!parsed) return empty;
+  if ("issue" in parsed) {
+    const s = parsed.issue.suggestion;
+    return { ...parsed.issue, suggestion: s ? { label: s.label, value: `size-amount:${s.value}` } : undefined };
+  }
+  const amount = parsed.value;
+  if (amount <= 0) {
+    const abs = String(Math.abs(amount));
+    return { message: `The size in ${cur} must be greater than 0.`, suggestion: amount < 0 ? { label: `Use ${abs}`, value: `size-amount:${abs}` } : undefined };
+  }
+  if (sizingNeedsPrice(spec.kind) && !(typeof price === "number" && price > 0)) {
+    return { message: `Sizing in ${cur} needs the entry price first: enter the entry price above, or switch the unit to ${unit}.` };
+  }
+  const r = quoteToQuantity(spec, amount, price);
+  if (r.ok) {
+    if (r.rounded && Math.abs(r.differencePct) >= ROUNDING_WARN_PCT) {
+      const q = formatPlaces(r.quantity, spec.quantityPrecision);
+      return {
+        severity: "warning",
+        message: `Sizes use ${placesWord(spec.quantityPrecision)}, so ${money(amount)} ${cur} becomes ${q} ${unit}, worth ${money(r.value)} ${cur}: ${money(Math.abs(r.difference))} ${r.difference < 0 ? "less" : "more"} than typed (${formatPlaces(Math.abs(r.differencePct), 1)}%).`,
+      };
+    }
+    return null;
+  }
+  if (r.reason === "contractSize") return { message: "The instrument needs a contract size before a size in money can be converted. Set it on the Instruments page." };
+  if (r.reason === "tooSmall") {
+    const min = formatPlaces(r.minimum, spec.quantityPrecision);
+    return {
+      message: `${money(amount)} ${cur} is less than the smallest size this instrument records (${min} ${unit}${r.minimumValue !== null ? `, about ${money(r.minimumValue)} ${cur}` : ""}).`,
+      suggestion: { label: `Use ${min} ${unit}`, value: `base-size:${min}` },
+    };
+  }
+  return null;
+}
+
+/* ------------------------------ chips fields ------------------------------ */
+
+/** Limits the server schema enforces for the chips fields (and the one text column each feeling is stored in). */
+export const TAG_LIMITS = {
+  entryModels: { maxItems: 10, maxLength: 80 },
+  analysisTimeframes: { maxItems: 6, maxLength: 3 },
+  confluences: { maxItems: 20, maxLength: 60 },
+  emotion: { maxItems: 6, maxLength: 40, maxJoinedLength: 40 },
+} as const;
+
+/** A feelings column ("Calm, Focused") → chips. Splits on commas, so the round trip through joinTags is stable. */
+export function splitTags(text: string): string[] {
+  return text
+    .split(",")
+    .map((t) => t.trim())
+    .filter(Boolean);
+}
+export function joinTags(items: readonly string[]): string {
+  return items.join(", ");
+}
+
+/**
+ * A typed timeframe → one from TIMEFRAMES, when it clearly means one:
+ * "4H", "4hr", "H4", "240", "240m" → "4h"; "daily", "D" → "1D"; "M15", "15min" → "15m".
+ */
+export function normalizeTimeframe(input: string): string | null {
+  const t = input.trim().toLowerCase().replace(/\s+/g, "");
+  if (!t) return null;
+  const list = TIMEFRAMES as readonly string[];
+  const direct = list.find((x) => x.toLowerCase() === t);
+  if (direct) return direct;
+  let minutes: number | null = null;
+  let m: RegExpMatchArray | null;
+  if ((m = t.match(/^(\d+)(?:m|min|mins|minute|minutes)$/) ?? t.match(/^m(\d+)$/) ?? t.match(/^(\d+)$/))) minutes = Number(m[1]);
+  else if ((m = t.match(/^(\d+)(?:h|hr|hrs|hour|hours)$/) ?? t.match(/^h(\d+)$/))) minutes = Number(m[1]) * 60;
+  else if ((m = t.match(/^(\d*)(?:d|day|days)$/)) || t === "daily") minutes = Number(m?.[1] || 1) * 1440;
+  else if ((m = t.match(/^(\d*)(?:w|wk|week|weeks)$/)) || t === "weekly") minutes = Number(m?.[1] || 1) * 10080;
+  if (minutes === null || !(minutes > 0)) return null;
+  const candidate = minutes % 10080 === 0 ? `${minutes / 10080}W` : minutes % 1440 === 0 ? `${minutes / 1440}D` : minutes % 60 === 0 ? `${minutes / 60}h` : `${minutes}m`;
+  return list.includes(candidate) ? candidate : null;
+}
+
+export type TagRules = {
+  /** One item, in messages ("entry model"). */
+  label: string;
+  /** Several ("entry models"). */
+  plural: string;
+  maxItems: number;
+  maxLength: number;
+  /** For lists stored as one text column: the limit on the items joined with ", ". */
+  maxJoinedLength?: number;
+  /** Only these values (matched without case), e.g. timeframes. */
+  allowed?: readonly string[];
+  /** Maps a near miss onto an allowed value ("4hr" → "4h"). */
+  normalize?: (text: string) => string | null;
+  /** Known spellings: a typed "fvg" is added as "FVG". */
+  suggestions?: readonly string[];
+};
+
+const quoted = (t: string, max = 40) => `“${t.length > max ? `${t.slice(0, max - 1)}…` : t}”`;
+const lower = (t: string) => t.toLowerCase();
+
+/** The list as saved: every check the server makes, each with a fix where one is clear. */
+export function checkTagList(items: readonly string[], rules: TagRules): FieldIssue | null {
+  const { allowed, normalize } = rules;
+  if (allowed) {
+    const bad = items.filter((i) => !allowed.includes(i));
+    if (bad.length) {
+      const fixed = dedupeTags(items.map((i) => (allowed.includes(i) ? i : (normalize?.(i) ?? null))).filter((i): i is string => !!i));
+      const allMapped = bad.every((b) => normalize?.(b));
+      return {
+        message: `${bad.map((b) => quoted(b)).join(", ")} ${bad.length === 1 ? "isn't" : "aren't"} on the list. Choose from ${allowed.join(", ")}.`,
+        suggestion: allMapped ? { label: `Use ${fixed.join(", ")}`, value: listSuggestion(fixed) } : { label: bad.length === 1 ? "Remove it" : "Remove them", value: listSuggestion(fixed) },
+      };
+    }
+  }
+  const long = items.find((i) => i.length > rules.maxLength);
+  if (long) {
+    return {
+      message: `${quoted(long)} has ${long.length} characters; keep each ${rules.label} to ${rules.maxLength}.`,
+      suggestion: { label: "Shorten it", value: listSuggestion(items.map((i) => (i.length > rules.maxLength ? i.slice(0, rules.maxLength).trim() : i))) },
+    };
+  }
+  if (items.length > rules.maxItems) {
+    return {
+      message: `Keep at most ${rules.maxItems} ${rules.plural} (there are ${items.length}).`,
+      suggestion: { label: `Keep the first ${rules.maxItems}`, value: listSuggestion(items.slice(0, rules.maxItems)) },
+    };
+  }
+  if (rules.maxJoinedLength !== undefined) {
+    const length = joinTags(items).length;
+    if (length > rules.maxJoinedLength) {
+      let fit = items.length;
+      while (fit > 0 && joinTags(items.slice(0, fit)).length > rules.maxJoinedLength) fit--;
+      return {
+        message: `The ${rules.plural} take ${length} characters together (with the commas); they fit in ${rules.maxJoinedLength}. Remove one or use shorter words.`,
+        suggestion: fit > 0 ? { label: `Keep the first ${fit}`, value: listSuggestion(items.slice(0, fit)) } : undefined,
+      };
+    }
+  }
+  const unique = dedupeTags(items);
+  if (unique.length < items.length) {
+    const repeat = items.find((i, n) => items.findIndex((j) => lower(j) === lower(i)) !== n) as string;
+    return { severity: "warning", message: `${quoted(repeat)} is listed twice.`, suggestion: { label: "Remove the repeat", value: listSuggestion(unique) } };
+  }
+  return null;
+}
+
+function dedupeTags(items: readonly string[]): string[] {
+  const seen = new Set<string>();
+  return items.filter((i) => (seen.has(lower(i)) ? false : (seen.add(lower(i)), true)));
+}
+
+/**
+ * Text being typed into a chips field, before it becomes a chip.
+ *  - `value`: what to add (known spelling applied), when nothing is wrong.
+ *  - `issue`: what's wrong, with a fix where one is clear. `onCommit` issues
+ *    (not on the list) are shown only when the user tries to add it, never
+ *    while a word like "1" is still being typed towards "15m".
+ */
+export function checkTagDraft(draft: string, items: readonly string[], rules: TagRules): { value?: string; issue?: FieldIssue; onCommit?: boolean } {
+  const text = draft.trim();
+  if (!text) return {};
+  let value = text;
+  if (rules.allowed) {
+    const exact = rules.allowed.find((a) => lower(a) === lower(text));
+    if (!exact) {
+      const near = rules.normalize?.(text);
+      const fresh = near && !items.some((i) => lower(i) === lower(near));
+      return {
+        onCommit: true,
+        issue: fresh
+          ? { message: `${quoted(text)} isn't on the list. Did you mean ${near}?`, suggestion: { label: `Use ${near}`, value: near } }
+          : { message: `${quoted(text)} isn't on the list. Choose from ${rules.allowed.join(", ")}.` },
+      };
+    }
+    value = exact;
+  } else {
+    const known = rules.suggestions?.find((s) => lower(s) === lower(text));
+    if (known) value = known;
+  }
+  if (items.some((i) => lower(i) === lower(value))) return { issue: { severity: "warning", message: `${quoted(value)} is already added.` } };
+  if (items.length >= rules.maxItems) return { issue: { message: `That's the limit of ${rules.maxItems} ${rules.plural}. Remove one to add another.` } };
+  if (value.length > rules.maxLength) {
+    return { issue: { message: `Keep each ${rules.label} to ${rules.maxLength} characters (this has ${value.length}).`, suggestion: { label: `Shorten to ${rules.maxLength}`, value: value.slice(0, rules.maxLength).trim() } } };
+  }
+  if (rules.maxJoinedLength !== undefined) {
+    const length = joinTags([...items, value]).length;
+    if (length > rules.maxJoinedLength) {
+      return { issue: { message: `With this one the ${rules.plural} would take ${length} characters together; they fit in ${rules.maxJoinedLength}. Use a shorter word or remove one.` } };
+    }
+  }
+  return { value };
 }
