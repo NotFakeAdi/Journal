@@ -16,3 +16,4 @@ coverage
 .claude/settings.local.json
 .tools
 .env.local
+.vercel
