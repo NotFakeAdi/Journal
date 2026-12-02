@@ -500,7 +500,7 @@ export const tjTrades = pgTable(
      * instrument's own unit (coins/contracts/lots). `quantity` is always the
      * converted amount in the instrument's unit; this records the original.
      */
-    sizeInput: jsonb("size_input").$type<{ unit: "quote" | "base"; amount: number; currency: string; price: number } | null>(),
+    sizeInput: jsonb("size_input").$type<{ unit: "quote" | "base" | "risk"; amount: number; currency: string; price: number } | null>(),
     /** yes | no | partial */
     planFollowed: text("plan_followed"),
     followedRules: boolean("followed_rules"),

@@ -1,10 +1,13 @@
 import { describe, expect, it } from "vitest";
 import type { CalcIssue } from "@/lib/journal/calc/common";
 import { resolvePosition } from "@/lib/journal/calc/fills";
-import { checkTradeTimes, cryptoTradeInputSchema, forexTradeInputSchema } from "@/lib/journal/trade-input";
-import { sizeTokens, type SizingSpec } from "@/lib/journal/calc/sizing";
+import { checkTradeTimes, cryptoTradeInputSchema, forexTradeInputSchema, sizeInputSchema } from "@/lib/journal/trade-input";
+import { sizeTokens, type RiskSizing, type SizingSpec } from "@/lib/journal/calc/sizing";
+import { sizeInputText } from "@/components/app/trades/trade-position";
+import { tradeDetailToFormInitial } from "@/components/app/trades/trade-form-types";
 import {
   checkQuoteSize,
+  checkRiskSize,
   checkTagDraft,
   checkTagList,
   joinTags,
@@ -680,5 +683,106 @@ describe("feelings stored as text", () => {
   it("list suggestions survive the encoding", () => {
     expect(parseTradeSuggestion(listSuggestion(["A, b", "c"]))).toEqual({ kind: "setList", items: ["A, b", "c"] });
     expect(parseTradeSuggestion("list:not json")).toBeNull();
+  });
+});
+
+/* ----------------------------- size from risk ----------------------------- */
+
+const BTC_RISK: RiskSizing = {
+  engine: { assetClass: "crypto", spec: { marketType: "perpetual", contractType: "linear", baseAsset: "BTC", quoteCurrency: "USD", settlementCurrency: "USD", contractSize: 1 } },
+  quantityPrecision: 6,
+  direction: "long",
+  entry: 59_235.47,
+  stop: 57_600,
+  accountCurrency: "USD",
+};
+const USDJPY_RISK: RiskSizing = {
+  engine: { assetClass: "forex", spec: { baseCurrency: "USD", quoteCurrency: "JPY", contractSize: 100_000, pipSize: 0.01 } },
+  quantityPrecision: 2,
+  direction: "long",
+  entry: 155.2,
+  stop: 154.7,
+  accountCurrency: "USD",
+};
+
+describe("size from risk", () => {
+  it("accepts a risk the entry and stop can size, with or without the account currency's sign", () => {
+    expect(checkRiskSize("20", BTC_RISK, "BTC")).toBeNull();
+    expect(checkRiskSize("$20", BTC_RISK, "BTC")).toBeNull();
+    expect(checkRiskSize("risk 20", BTC_RISK, "BTC")).toBeNull();
+  });
+  it("asks for the risk, or nothing when fills size the trade", () => {
+    expect(checkRiskSize("", BTC_RISK, "BTC")?.message).toMatch(/Enter the risk in USD, e\.g\. 20.*switch the unit to BTC/);
+    expect(checkRiskSize(" ", BTC_RISK, "BTC", true)).toBeNull();
+  });
+  it("explains in plain words what's missing", () => {
+    expect(checkRiskSize("20", { ...BTC_RISK, stop: null }, "BTC")?.message).toMatch(/Sizing from risk needs a stop loss: the size is the risk divided by the distance from the entry to the stop/);
+    expect(checkRiskSize("20", { ...BTC_RISK, entry: null }, "BTC")?.message).toMatch(/needs the entry price/);
+    expect(checkRiskSize("20", { ...BTC_RISK, entry: null, stop: null }, "BTC")?.message).toMatch(/needs the entry price and the stop loss.*one BTC loses/);
+    expect(checkRiskSize("50", { ...USDJPY_RISK, stop: null }, "lots")?.message).toMatch(/needs a stop loss/);
+  });
+  it("a stop on the wrong side: only says the size can't be worked out", () => {
+    expect(checkRiskSize("20", { ...BTC_RISK, stop: 60_000 }, "BTC")?.message).toMatch(/can't be worked out from the risk while the stop is on the wrong side/);
+  });
+  it("needs the quote→account rate for a pair in neither account currency", () => {
+    const eurgbp: RiskSizing = { ...USDJPY_RISK, engine: { assetClass: "forex", spec: { baseCurrency: "EUR", quoteCurrency: "GBP", contractSize: 100_000, pipSize: 0.0001 } }, entry: 0.85, stop: 0.845 };
+    expect(checkRiskSize("50", eurgbp, "lots")?.message).toMatch(/loss at the stop is in GBP, so a GBP→USD rate is needed/);
+  });
+  it("cleans the number into the risk, and rejects zero, negatives and another currency", () => {
+    const i = checkRiskSize("1,000", BTC_RISK, "BTC");
+    expect(i?.suggestion?.value).toBe("risk-amount:1000");
+    expect(parseTradeSuggestion("risk-amount:1000")).toEqual({ kind: "riskAmount", value: "1000" });
+    expect(checkRiskSize("0", BTC_RISK, "BTC")?.message).toMatch(/risk must be greater than 0/);
+    expect(checkRiskSize("-20", BTC_RISK, "BTC")?.suggestion?.value).toBe("risk-amount:20");
+    expect(checkRiskSize("20 eur", BTC_RISK, "BTC")?.message).toMatch(/“eur” isn't this account's currency: the risk is entered in USD/);
+  });
+  it("warns (amber) when rounding down costs 1 % of the risk or more", () => {
+    // USDJPY: 50 USD → 0.15 lots, risking 48.48 USD at the stop, 1.52 less (3.04 %, shown to 1 place: 3%).
+    const i = checkRiskSize("50", USDJPY_RISK, "lots");
+    expect(i?.severity).toBe("warning");
+    expect(i?.message).toMatch(/a risk of 50\.00 USD becomes 0\.15 lots, risking 48\.48 USD at the stop: 1\.52 less than typed \(3%\)/);
+  });
+  it("a risk below the smallest size's risk suggests the minimum size", () => {
+    const i = checkRiskSize("0.10", { ...BTC_RISK, quantityPrecision: 4 }, "BTC");
+    expect(i?.message).toMatch(/less than the smallest size.*0\.0001 BTC risks 0\.16 USD/);
+    expect(i?.suggestion?.value).toBe("base-size:0.0001");
+  });
+
+  it("validateTrade: sized from risk, the size field carries the risk's problems and the hidden manual risk is not checked", () => {
+    const crypto = { assetClass: "crypto" as const, instrument: { ...BTCUSD, pricePrecision: 2 }, sizing: sizing(59_235.47), riskSizing: BTC_RISK };
+    const risk = { sizeUnit: "risk" as const, sizeAmount: "20", quantity: "0.012228", riskBasis: "manual" as const, manualRisk: "", entryPrice: "59235.47", exitPrice: "60000", stopLoss: "57600", takeProfit: "61000" };
+    const ok = check(risk, crypto);
+    expect(ok.quantity).toBeUndefined();
+    expect(ok.manualRisk).toBeUndefined();
+    // No stop yet: the size explains why, not "enter the quantity".
+    const noStop = check({ ...risk, quantity: "", stopLoss: "" }, { ...crypto, riskSizing: { ...BTC_RISK, stop: null } });
+    expect(noStop.quantity?.message).toMatch(/needs a stop loss/);
+    // Without a riskSizing context the amount isn't checked as a risk.
+    expect(check({ ...risk }, { ...crypto, riskSizing: null }).quantity).toBeUndefined();
+  });
+
+  it("the server schema accepts a risk sizeInput, and older quote/base ones", () => {
+    expect(sizeInputSchema.parse({ unit: "risk", amount: 20, currency: "usd", price: 59_235.47 })).toEqual({ unit: "risk", amount: 20, currency: "USD", price: 59_235.47 });
+    expect(sizeInputSchema.parse({ unit: "quote", amount: 654.91, currency: "USD", price: 59_235.47 }).unit).toBe("quote");
+    expect(sizeInputSchema.parse({ unit: "base", amount: 0.011, currency: "BTC", price: 59_235.47 }).unit).toBe("base");
+    expect(sizeInputSchema.safeParse({ unit: "risk", amount: 0, currency: "USD", price: 1 }).success).toBe(false);
+    expect(sizeInputSchema.safeParse({ unit: "lots", amount: 1, currency: "USD", price: 1 }).error?.issues[0].message).toMatch(/or the risk \(e\.g\. 20 USD\)/);
+  });
+
+  it("the detail page says how it was sized, and an edit reopens in risk mode", () => {
+    const position = { assetClass: "crypto", quantity: 0.012228, entryPrice: 59_235.47, contractSize: 1, quantityUnit: "coins", baseAsset: "BTC", quoteCurrency: "USD", pricePrecision: 2 };
+    expect(sizeInputText({ ...position, sizeInput: { unit: "risk", amount: 20, currency: "USD", price: 59_235.47 } })).toBe("Sized from 20.00 USD risk");
+    expect(sizeInputText({ ...position, sizeInput: { unit: "risk", amount: 0.0005, currency: "BTC", price: 59_235.47 } })).toBe("Sized from 0.0005 BTC risk");
+    const detail = {
+      trade: { id: "t", accountId: "a", phaseId: null, instrumentId: "i", direction: "long", status: "open", tradeDate: "2026-03-20", openedAt: new Date("2026-03-20T09:30:00Z"), closedAt: null, entryPrice: 59_235.47, exitPrice: null, stopLoss: 57_600, takeProfit: null, quantity: 0.012228, riskBasis: "manual", initialRisk: 20, balanceAtEntry: null, commission: 0, financing: 0, otherCosts: 0, pnlSource: "calculated", grossPnl: null, netPnl: null, session: null, timeframe: "", marketBias: "", entryModel: "", sizeInput: { unit: "risk", amount: 20, currency: "USD", price: 59_235.47 }, planFollowed: null, followedRules: null, emotionBefore: "", emotionDuring: "", emotionAfter: "", executionRating: null, disciplineRating: null, entryReason: "", exitReason: "", notes: "", lesson: "", privateNotes: "", mae: null, mfe: null },
+      forex: null,
+      crypto: { leverage: null, liquidationPrice: null, makerFees: null, takerFees: null, fundingFees: 0, settlementToAccountRate: null, contractSize: 1 },
+      executions: [],
+      media: [],
+      strategyIds: [],
+      mistakeTagIds: [],
+    };
+    const form = tradeDetailToFormInitial(detail);
+    expect(form).toMatchObject({ sizeUnit: "risk", sizeAmount: "20", riskBasis: "manual", manualRisk: "20", quantity: "0.012228" });
   });
 });

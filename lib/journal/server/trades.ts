@@ -1044,6 +1044,17 @@ export async function recalculateOpenTradesForInstrument(instrumentId: string): 
             rederived += 1;
           }
         }
+        // Sized from a risk amount: risk scales with units × contract size, so scale the units by
+        // old ÷ new contract size (rounded down) to keep the same risk at the same stop.
+        const oldSize = before.crypto?.contractSize ?? null;
+        if (typed?.unit === "risk" && before.executions.length === 0 && oldSize && oldSize > 0 && instrument.contractSize > 0 && oldSize !== instrument.contractSize) {
+          const places = Math.max(0, Math.min(12, instrument.quantityPrecision ?? 8));
+          const units = Math.floor((before.trade.quantity * oldSize) / instrument.contractSize * 10 ** places + 1e-9) / 10 ** places;
+          if (units > 0) {
+            input.quantity = units;
+            rederived += 1;
+          }
+        }
         await writeCryptoTrade(tx, id, input);
       } else {
         await writeForexTrade(tx, id, forexInputFromDetail(before));

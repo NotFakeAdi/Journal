@@ -16,7 +16,8 @@
     "db:migrate": "tsx scripts/migrate.ts",
     "db:studio": "drizzle-kit studio",
     "access:set": "tsx scripts/set-access-code.ts",
-    "vercel-build": "npm run db:migrate && next build"
+    "vercel-build": "npm run db:migrate && next build",
+    "fix:coin-contracts": "tsx --conditions=react-server scripts/fix-coin-contract-size.ts"
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.1172.0",

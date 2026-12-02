@@ -13,12 +13,28 @@
  * The quantity is rounded to the instrument's quantity precision; the value of
  * the rounded quantity and the difference from what was typed are reported so
  * the form can say what the rounding cost.
+ *
+ * Size from risk (the risk typed in the account currency, e.g. 20 USD) works
+ * the size out from the entry and the stop, valued exactly as the engines value
+ * risk (calc/forex.ts, calc/crypto.ts: the loss at the stop, converted to the
+ * account currency at the stop price):
+ *
+ *   linear crypto:  quantity  = risk ÷ (|entry − stop| × contract size), settlement → account
+ *   Forex:          lots      = risk ÷ (|entry − stop| × contract size), quote → account at the stop
+ *   inverse crypto: contracts = risk ÷ (contract size × |1/stop − 1/entry|) in the base asset,
+ *                               × the stop price when the account is in the quote currency
+ *
+ * That quantity is rounded DOWN to the quantity precision, so the risk at the
+ * stop never exceeds what was typed.
  */
 
-import { round } from "./common";
+import type { Direction } from "../constants";
+import { isNum, round, stopIsValid } from "./common";
+import { settlementPnl, settlementToAccount, type CryptoSpec } from "./crypto";
+import { quoteToAccount, type ForexSpec } from "./forex";
 
 export type SizingKind = "linear" | "inverse" | "forex";
-export type SizeUnit = "quote" | "base";
+export type SizeUnit = "quote" | "base" | "risk";
 
 export type SizingSpec = {
   kind: SizingKind;
@@ -126,6 +142,15 @@ export type SizeTokens = { quote: string[]; base: string[] };
 const DOLLARS = new Set(["USD", "USDT", "USDC", "FDUSD", "USDE", "DAI", "PYUSD"]);
 const SYMBOLS: Record<string, string> = { $: "USD", "€": "EUR", "£": "GBP", "¥": "JPY", "₹": "INR" };
 
+/** The words and signs that name money in a currency ("usd", "$", "dollars"…), lower case. Dollar stablecoins count as dollars. */
+function moneyTokens(currency: string): string[] {
+  const code = currency.toUpperCase();
+  const out = new Set<string>([code.toLowerCase()]);
+  if (DOLLARS.has(code)) for (const d of ["usd", "usdt", "usdc", "$", "dollar", "dollars"]) out.add(d);
+  for (const [sign, c] of Object.entries(SYMBOLS)) if (c === code) out.add(sign);
+  return [...out];
+}
+
 /**
  * The words and signs that mark a typed size as money or as the instrument's
  * unit. Dollar stablecoins count as dollars ("$" and "usdt" both mean the
@@ -134,10 +159,7 @@ const SYMBOLS: Record<string, string> = { $: "USD", "€": "EUR", "£": "GBP", "
  * contract, so it is left unrecognised.
  */
 export function sizeTokens(i: { assetClass: "forex" | "crypto"; baseAsset: string; quoteCurrency: string; quantityUnit?: string | null }): SizeTokens {
-  const quote = i.quoteCurrency.toUpperCase();
-  const quoteTokens = new Set<string>([quote.toLowerCase()]);
-  if (DOLLARS.has(quote)) for (const d of ["usd", "usdt", "usdc", "$", "dollar", "dollars"]) quoteTokens.add(d);
-  for (const [sign, code] of Object.entries(SYMBOLS)) if (code === quote) quoteTokens.add(sign);
+  const quoteTokens = new Set<string>(moneyTokens(i.quoteCurrency));
   const base = new Set<string>();
   const unit = i.assetClass === "forex" ? "lots" : (i.quantityUnit ?? "coins");
   if (unit === "coins") for (const w of [i.baseAsset.toLowerCase(), "coin", "coins"]) base.add(w);
@@ -151,7 +173,7 @@ export function sizeTokens(i: { assetClass: "forex" | "crypto"; baseAsset: strin
 
 export type DetectedSize = {
   /** The unit the text names, or null when it names none. */
-  unit: SizeUnit | null;
+  unit: "quote" | "base" | null;
   /** The text without the unit word or sign (unchanged when nothing was recognised). */
   amount: string;
   /** The word or sign that was read ("$", "usd", "btc"). */
@@ -172,13 +194,205 @@ export function detectSizeUnit(text: string, tokens: SizeTokens): DetectedSize {
   const amount = (m[2] ?? "").trim();
   const lead = m[1];
   const trail = m[3]?.toLowerCase();
-  const kind = (t: string | undefined): SizeUnit | null | undefined => (t === undefined ? undefined : tokens.quote.includes(t) ? "quote" : tokens.base.includes(t) ? "base" : null);
+  const kind = (t: string | undefined): "quote" | "base" | null | undefined => (t === undefined ? undefined : tokens.quote.includes(t) ? "quote" : tokens.base.includes(t) ? "base" : null);
   const a = kind(lead);
   const b = kind(trail);
   if (a === null || b === null) return { unit: null, amount: text, unknown: a === null ? lead : trail };
   // "$5 btc": two different units named at once; read as neither.
   if (a && b && a !== b) return { unit: null, amount: text };
-  return { unit: (a ?? b) as SizeUnit, amount, token: lead ?? trail };
+  return { unit: (a ?? b) as "quote" | "base", amount, token: lead ?? trail };
+}
+
+/* ----------------------------- size from risk ----------------------------- */
+
+/**
+ * The engine that values this trade's risk, with the spec the form calculates
+ * with (the contract-size override included) and the conversion rate entered
+ * on the trade: quote → account for Forex, settlement → account for crypto.
+ */
+export type RiskEngine =
+  | { assetClass: "forex"; spec: ForexSpec; rate?: number | null }
+  | { assetClass: "crypto"; spec: CryptoSpec; rate?: number | null };
+
+export type RiskSizing = {
+  engine: RiskEngine;
+  quantityPrecision: number;
+  direction: Direction;
+  entry: number | null | undefined;
+  stop: number | null | undefined;
+  accountCurrency: string;
+};
+
+/** The currency the engine measures the loss in before converting it: the quote currency (Forex) or the settlement currency (crypto). */
+export function riskSourceCurrency(engine: RiskEngine): string {
+  return (engine.assetClass === "forex" ? engine.spec.quoteCurrency : engine.spec.settlementCurrency).toUpperCase();
+}
+
+/** The loss at the stop in the engine's currency, unrounded (calc/forex.ts and calc/crypto.ts, initial risk). */
+function rawLossAtStop(s: RiskSizing, entry: number, stop: number, quantity: number): number {
+  const e = s.engine;
+  return e.assetClass === "forex" ? Math.abs(entry - stop) * quantity * e.spec.contractSize : Math.abs(settlementPnl(e.spec, s.direction, entry, stop, quantity));
+}
+
+/** The loss at the stop converted to the account currency, at the stop price: the engines' own conversion functions. */
+function lossInAccount(s: RiskSizing, entry: number, stop: number, quantity: number): { value: number; rate: number; method: string } | null {
+  const e = s.engine;
+  const loss = rawLossAtStop(s, entry, stop, quantity);
+  return e.assetClass === "forex" ? quoteToAccount(loss, e.spec, s.accountCurrency, stop, e.rate) : settlementToAccount(loss, e.spec, s.accountCurrency, stop, e.rate);
+}
+
+const positive = (v: number | null | undefined): v is number => isNum(v) && v > 0;
+
+/**
+ * The risk at the stop for a quantity, in the account currency, exactly as
+ * calculateForex / calculateCrypto value a stop-based initial risk. Null when
+ * it can't be valued (no entry or stop, a stop on the wrong side, no rate).
+ */
+export function riskAtStop(s: RiskSizing, quantity: number): number | null {
+  if (!(quantity > 0) || !positive(s.entry) || !positive(s.stop) || !(s.engine.spec.contractSize > 0)) return null;
+  if (!stopIsValid(s.direction, s.entry, s.stop)) return null;
+  return lossInAccount(s, s.entry, s.stop, quantity)?.value ?? null;
+}
+
+export type RiskToQuantity =
+  | {
+      ok: true;
+      /** Exact quotient before rounding down. */
+      raw: number;
+      /** Rounded down to the quantity precision: what is saved. */
+      quantity: number;
+      /** The risk at the stop of `quantity`, in the account currency: never more than `typed`. */
+      risk: number;
+      typed: number;
+      /** typed − risk (0 or more). */
+      shortfall: number;
+      /** shortfall as a percentage of what was typed. */
+      shortfallPct: number;
+      rounded: boolean;
+      /** How the loss was converted to the account currency; null when it is already in it. */
+      conversion: { from: string; to: string; rate: number; method: string } | null;
+    }
+  | { ok: false; reason: "amount" | "entry" | "stop" | "entryAndStop" | "stopSide" | "contractSize" }
+  | { ok: false; reason: "rate"; from: string; to: string }
+  | { ok: false; reason: "tooSmall"; raw: number; minimum: number; minimumRisk: number | null };
+
+/** Rounding down never needs more than a step or two of correction; this only guards against a runaway loop. */
+const MAX_STEPS = 4;
+
+/** A risk in the account currency → the size whose loss at the stop is that risk, rounded down to the quantity precision. */
+export function riskToQuantity(s: RiskSizing, amount: number): RiskToQuantity {
+  if (!(amount > 0) || !Number.isFinite(amount)) return { ok: false, reason: "amount" };
+  const { entry, stop } = s;
+  if (!positive(entry) && !positive(stop)) return { ok: false, reason: "entryAndStop" };
+  if (!positive(entry)) return { ok: false, reason: "entry" };
+  if (!positive(stop)) return { ok: false, reason: "stop" };
+  if (!(s.engine.spec.contractSize > 0)) return { ok: false, reason: "contractSize" };
+  if (!stopIsValid(s.direction, entry, stop)) return { ok: false, reason: "stopSide" };
+  const perUnit = lossInAccount(s, entry, stop, 1);
+  if (!perUnit) return { ok: false, reason: "rate", from: riskSourceCurrency(s.engine), to: s.accountCurrency.toUpperCase() };
+
+  // The engines' own rate turns the unrounded loss per unit into the account currency.
+  const raw = amount / (rawLossAtStop(s, entry, stop, 1) * perUnit.rate);
+  const places = Math.max(0, Math.min(12, s.quantityPrecision));
+  const step = 10 ** -places;
+  const quantityOf = (steps: number) => round(steps * step, places);
+  const riskOf = (steps: number) => lossInAccount(s, entry, stop, quantityOf(steps))?.value ?? Infinity;
+  const fits = (steps: number) => steps <= 0 || riskOf(steps) <= amount + 1e-9;
+  // Round down. A quotient a hair under a step from binary noise (0.0999999999 lots) still reaches it;
+  // then the engine's own valuation decides, so the risk at the stop is never above what was typed.
+  let steps = Math.floor(round(raw / step, 6));
+  for (let i = 0; i < MAX_STEPS && !fits(steps); i++) steps -= 1;
+  for (let i = 0; i < MAX_STEPS && fits(steps + 1); i++) steps += 1;
+  if (!(steps > 0)) {
+    const minRisk = riskOf(1);
+    return { ok: false, reason: "tooSmall", raw, minimum: step, minimumRisk: Number.isFinite(minRisk) ? minRisk : null };
+  }
+  const quantity = quantityOf(steps);
+  const risk = riskOf(steps);
+  const shortfall = Math.max(0, round(amount - risk, 8));
+  return {
+    ok: true,
+    raw,
+    quantity,
+    risk,
+    typed: amount,
+    shortfall,
+    shortfallPct: round((shortfall / amount) * 100, 6),
+    rounded: quantity !== round(raw, 12),
+    conversion: perUnit.method === "none" ? null : { from: riskSourceCurrency(s.engine), to: s.accountCurrency.toUpperCase(), rate: perUnit.rate, method: perUnit.method },
+  };
+}
+
+/**
+ * The risk to show when switching an existing size to "Risk": the risk at the
+ * stop in the fewest decimals (2 to 8) that size back to exactly the same
+ * quantity, so flipping the switch never changes the size. Null when the size
+ * can't be valued (no entry or stop, wrong side, no rate).
+ */
+export function riskAmountFor(s: RiskSizing, quantity: number): string | null {
+  const risk = riskAtStop(s, quantity);
+  if (risk === null) return null;
+  const target = round(quantity, Math.max(0, Math.min(12, s.quantityPrecision)));
+  for (let places = 2; places <= 8; places++) {
+    const f = 10 ** places;
+    for (const v of [round(risk, places), Math.ceil(round(risk * f, 6)) / f]) {
+      const back = riskToQuantity(s, v);
+      if (back.ok && back.quantity === target) return trimZeros(v.toFixed(places));
+    }
+  }
+  return null;
+}
+
+/* Typed risk: "risk 20", "risk: $20", "$20 risk", "20R$". Conservative: the word "risk" (or R next to a money sign) must be there. */
+const NUM = "([0-9][0-9.,]*|[.,][0-9][0-9.,]*)";
+const MONEY = "([$€£¥₹]|[a-z]{3,7})";
+const SIGN = "([$€£¥₹])";
+const RISK_FIRST = new RegExp(`^risk(?:ed)?\\s*:?\\s*${MONEY}?\\s*${NUM}?\\s*${MONEY}?$`, "i");
+const RISK_LAST = new RegExp(`^${MONEY}?\\s*${NUM}\\s*${MONEY}?\\s*risk(?:ed)?$`, "i");
+const R_SIGN = new RegExp(`^${NUM}\\s*r\\s*${SIGN}$`, "i");
+const MONEY_ONLY = new RegExp(`^${MONEY}?\\s*${NUM}?\\s*${MONEY}?$`, "i");
+
+export type DetectedRisk = { amount: string; token: string };
+
+/**
+ * Reads a size typed as a risk in the account currency: "risk 20", "risk $20",
+ * "$20 risk", "20 usd risk", "20R$". A money word or sign must be the account
+ * currency's ("$20 risk" on a EUR account is left alone). A lone "risk" is read
+ * too, so typing it first switches to sizing from risk.
+ */
+export function detectRiskSize(text: string, accountCurrency: string): DetectedRisk | null {
+  const raw = text.trim();
+  const money = moneyTokens(accountCurrency);
+  const allMoney = (...t: (string | undefined)[]) => t.every((x) => x === undefined || money.includes(x.toLowerCase()));
+  let m = raw.match(RISK_FIRST);
+  if (m && allMoney(m[1], m[3])) return { amount: (m[2] ?? "").trim(), token: "risk" };
+  m = raw.match(RISK_LAST);
+  if (m && allMoney(m[1], m[3])) return { amount: m[2].trim(), token: "risk" };
+  m = raw.match(R_SIGN);
+  if (m && allMoney(m[2])) return { amount: m[1].trim(), token: `R${m[2]}` };
+  return null;
+}
+
+/**
+ * The amount in a risk typed while sizing from risk: the risk words and the
+ * account currency's signs are part of how it was typed ("$20", "20 usd",
+ * "risk 20" all mean 20). A money word of another currency is reported.
+ */
+export function riskAmountText(text: string, accountCurrency: string): { amount: string; unknown?: string } {
+  const risk = detectRiskSize(text, accountCurrency);
+  if (risk) return { amount: risk.amount };
+  const raw = text.trim();
+  const m = raw.match(MONEY_ONLY);
+  if (!m || (!m[1] && !m[3])) return { amount: text };
+  const money = moneyTokens(accountCurrency);
+  const bad = [m[1], m[3]].find((t) => t !== undefined && !money.includes(t.toLowerCase()));
+  if (bad) return { amount: text, unknown: bad };
+  return { amount: (m[2] ?? "").trim() };
+}
+
+/** True when a word or sign names money in this currency ("$" and "usd" for USD). */
+export function isMoneyToken(token: string, currency: string): boolean {
+  return moneyTokens(currency).includes(token.toLowerCase());
 }
 
 /* --------------------------- contract-size check --------------------------- */

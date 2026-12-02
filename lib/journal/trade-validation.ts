@@ -12,7 +12,7 @@ import type { FieldIssue } from "./account-validation";
 import { isRealDate } from "./account-validation";
 import { blockingIssues, round, type CalcIssue } from "./calc/common";
 import { summarizeFills, type ResolvedPosition } from "./calc/fills";
-import { detectSizeUnit, quoteToQuantity, ROUNDING_WARN_PCT, sizingNeedsPrice, type SizeTokens, type SizingSpec } from "./calc/sizing";
+import { detectSizeUnit, quoteToQuantity, riskAmountText, riskToQuantity, ROUNDING_WARN_PCT, sizingNeedsPrice, type RiskSizing, type SizeTokens, type SizingSpec } from "./calc/sizing";
 import { MEDIA_KINDS, TIMEFRAMES } from "./constants";
 
 /* --------------------------------- keys ---------------------------------- */
@@ -86,6 +86,8 @@ export type TradeSuggestionAction =
   | { kind: "setList"; items: string[] }
   /** A cleaned amount for the size typed in the quote currency. */
   | { kind: "sizeAmount"; value: string }
+  /** A cleaned risk for the size worked out from the risk (account currency). */
+  | { kind: "riskAmount"; value: string }
   /** Switch the size to the instrument's unit and use this quantity. */
   | { kind: "baseSize"; quantity: string };
 
@@ -107,6 +109,7 @@ export function parseTradeSuggestion(value: string): TradeSuggestionAction | nul
     return null;
   }
   if (value.startsWith("size-amount:")) return { kind: "sizeAmount", value: value.slice(12) };
+  if (value.startsWith("risk-amount:")) return { kind: "riskAmount", value: value.slice(12) };
   if (value.startsWith("base-size:")) return { kind: "baseSize", quantity: value.slice(10) };
   return null;
 }
@@ -287,8 +290,11 @@ export type TradeValidationValues = {
   settlementToAccountRate: string;
   fills: { side: "entry" | "exit"; executedAt: string; price: string; quantity: string; fee: string }[];
   media: { kind: string; caption: string }[];
-  /** "quote": the size was typed as money (sizeAmount) and `quantity` is its conversion. */
-  sizeUnit?: "quote" | "base";
+  /**
+   * "quote": the size was typed as money (sizeAmount) and `quantity` is its conversion.
+   * "risk": sizeAmount is the risk in the account currency and `quantity` is the size worked out from it.
+   */
+  sizeUnit?: "quote" | "base" | "risk";
   sizeAmount?: string;
   entryModels?: string[];
   analysisTimeframes?: string[];
@@ -325,6 +331,8 @@ export type TradeValidationContext = {
   now: number;
   /** For a size typed in the quote currency: how it converts, and at which price (the entry, or the fills' average entry). */
   sizing?: { spec: SizingSpec; price: number | null; tokens?: SizeTokens } | null;
+  /** For a size worked out from the risk: the engine, entry (or the fills' average entry) and stop it is valued with. */
+  riskSizing?: RiskSizing | null;
 };
 
 const FIELD_KEYS = new Set<string>([
@@ -472,7 +480,12 @@ export function validateTrade(v: TradeValidationValues, ctx: TradeValidationCont
 
   /* ----- size ----- */
   // A size typed in money is checked first: its own problems explain an empty or odd conversion better than "enter the quantity".
-  const quoteSize = v.sizeUnit === "quote" && ctx.sizing ? checkQuoteSize(v.sizeAmount ?? "", ctx.sizing, fillQty !== undefined) : null;
+  const quoteSize =
+    v.sizeUnit === "quote" && ctx.sizing
+      ? checkQuoteSize(v.sizeAmount ?? "", ctx.sizing, fillQty !== undefined)
+      : v.sizeUnit === "risk" && ctx.riskSizing
+        ? checkRiskSize(v.sizeAmount ?? "", ctx.riskSizing, ctx.sizing?.spec.unitLabel ?? (ctx.assetClass === "forex" ? "lots" : "units"), fillQty !== undefined)
+        : null;
   if (quoteSize && quoteSize.severity !== "warning") set("quantity", quoteSize);
   const qty = checkPositive(v.quantity, {
     label: sizeWord,
@@ -531,7 +544,8 @@ export function validateTrade(v: TradeValidationValues, ctx: TradeValidationCont
   }
 
   /* ----- risk ----- */
-  if (v.riskBasis === "manual") {
+  // Sized from risk: the typed risk is the initial risk, and the size field already checks it.
+  if (v.riskBasis === "manual" && v.sizeUnit !== "risk") {
     if (!v.manualRisk.trim()) set("manualRisk", { severity: "warning", message: `Enter the amount you risked in ${ctx.accountCurrency}, or base the risk on the stop loss.` });
     else set("manualRisk", checkNonNegative(v.manualRisk, "initial risk", "250"));
   }
@@ -790,6 +804,73 @@ export function checkQuoteSize(input: string, sizing: { spec: SizingSpec; price:
     };
   }
   return null;
+}
+
+/* ----------------------------- size from risk ----------------------------- */
+
+/** Money to 2 decimals; amounts under a cent (a risk in BTC) keep their digits. */
+const riskMoney = (n: number) => (n !== 0 && Math.abs(n) < 0.01 ? formatPlaces(n, 8) : money(n));
+
+/**
+ * The risk typed to size the position from (e.g. 20 USD): a number, positive,
+ * and something the entry and stop can turn into a size. `unit` names the
+ * instrument's unit ("BTC", "lots") for the switch-back hint.
+ */
+export function checkRiskSize(input: string, sizing: RiskSizing, unit: string, fromFills = false): FieldIssue | null {
+  const cur = sizing.accountCurrency.toUpperCase();
+  const empty: FieldIssue | null = fromFills ? null : { message: `Enter the risk in ${cur}, e.g. 20: the size is worked out from it, the entry and the stop. Or switch the unit to ${unit}.` };
+  if (!input.trim()) return empty;
+  const read = riskAmountText(input, cur);
+  if (read.unknown) return { message: `“${read.unknown}” isn't this account's currency: the risk is entered in ${cur}, e.g. 20.` };
+  const parsed = parseTypedNumber(read.amount, { label: `risk in ${cur}`, example: "20" });
+  if (!parsed) return empty;
+  if ("issue" in parsed) {
+    const s = parsed.issue.suggestion;
+    return { ...parsed.issue, suggestion: s ? { label: s.label, value: `risk-amount:${s.value}` } : undefined };
+  }
+  const amount = parsed.value;
+  if (amount <= 0) {
+    const abs = String(Math.abs(amount));
+    return { message: `The risk must be greater than 0, e.g. 20 ${cur}.`, suggestion: amount < 0 ? { label: `Use ${abs}`, value: `risk-amount:${abs}` } : undefined };
+  }
+  const r = riskToQuantity(sizing, amount);
+  if (r.ok) {
+    if (r.rounded && r.shortfallPct >= ROUNDING_WARN_PCT) {
+      return {
+        severity: "warning",
+        message: `Sizes use ${placesWord(sizing.quantityPrecision)}, so a risk of ${riskMoney(amount)} ${cur} becomes ${formatPlaces(r.quantity, sizing.quantityPrecision)} ${unit}, risking ${riskMoney(r.risk)} ${cur} at the stop: ${riskMoney(r.shortfall)} less than typed (${formatPlaces(r.shortfallPct, 1)}%).`,
+      };
+    }
+    return null;
+  }
+  switch (r.reason) {
+    case "amount":
+      return empty;
+    case "entryAndStop":
+      return { message: `Sizing from risk needs the entry price and the stop loss: the size is the risk divided by what one ${unitWord(unit)} loses between them. Enter both above, or switch the unit to ${unit}.` };
+    case "entry":
+      return { message: `Sizing from risk needs the entry price: the size is the risk divided by the distance from the entry to the stop. Enter the entry price above.` };
+    case "stop":
+      return { message: `Sizing from risk needs a stop loss: the size is the risk divided by the distance from the entry to the stop. Enter the stop loss, or switch the unit to ${unit}.` };
+    case "stopSide":
+      return { message: "The size can't be worked out from the risk while the stop is on the wrong side of the entry (see the stop loss)." };
+    case "contractSize":
+      return { message: "The instrument needs a contract size before a size can be worked out from the risk. Set it on the Instruments page." };
+    case "rate":
+      return { message: `The loss at the stop is in ${r.from}, so a ${r.from}→${r.to} rate is needed to size from a risk in ${r.to}. Enter the rate below, or switch the unit to ${unit}.` };
+    case "tooSmall": {
+      const min = formatPlaces(r.minimum, sizing.quantityPrecision);
+      return {
+        message: `A risk of ${riskMoney(amount)} ${cur} is less than the smallest size this instrument records risks at this stop (${min} ${unit}${r.minimumRisk !== null ? ` risks ${riskMoney(r.minimumRisk)} ${cur}` : ""}).`,
+        suggestion: { label: `Use ${min} ${unit}`, value: `base-size:${min}` },
+      };
+    }
+  }
+}
+
+/** "lots" → "lot", "contracts" → "contract"; a coin ("BTC") stays as is. */
+function unitWord(unit: string): string {
+  return /^(lots|contracts|units)$/.test(unit) ? unit.slice(0, -1) : unit;
 }
 
 /* ------------------------------ chips fields ------------------------------ */

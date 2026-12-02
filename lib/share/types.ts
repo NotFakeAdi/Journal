@@ -85,7 +85,7 @@ export type SharedTrade = {
   analysisTimeframes?: string[];
   confluences?: string[];
   /** How the size was typed (display only; `quantity` is the real size). */
-  sizeInput?: { unit: "quote" | "base"; amount: number; currency: string; price: number } | null;
+  sizeInput?: { unit: "quote" | "base" | "risk"; amount: number; currency: string; price: number } | null;
   /** The instrument's unit and base asset, to show "0.01 BTC". */
   quantityUnit?: string;
   baseAsset?: string;

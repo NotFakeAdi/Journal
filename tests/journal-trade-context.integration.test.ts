@@ -233,6 +233,7 @@ describe.skipIf(!TEST_URL)("trading journal: trade context fields (Postgres)", (
     let openB: string;
     let closed: string;
     let byValue: string;
+    let byRisk: string;
     const coinTrade = (status: "open" | "closed", day: number) =>
       cryptoInput({
         instrumentId: coinInstrumentId,
@@ -259,6 +260,14 @@ describe.skipIf(!TEST_URL)("trading journal: trade context fields (Postgres)", (
       });
       createdTradeIds.push(valued.id);
       byValue = valued.id;
+      // Sized from 20 USD risk: |60,000 − 59,000| × 0.01 per unit → 2 units.
+      const risked = await trades.createCryptoTrade({
+        ...coinTrade("open", 5),
+        quantity: 2,
+        sizeInput: { unit: "risk", amount: 20, currency: "USD", price: 60_000 },
+      });
+      createdTradeIds.push(risked.id);
+      byRisk = risked.id;
       // With 0.01, margin is 100× too small: 0.5 × 0.01 × 60,000 ÷ 10 = 30.
       expect((await trades.getTradeDetail(openA))!.crypto!.marginUsed).toBe(30);
       const { eq } = await import("drizzle-orm");
@@ -277,7 +286,12 @@ describe.skipIf(!TEST_URL)("trading journal: trade context fields (Postgres)", (
     it("recalculates only open trades, in one go, and reports how many changed", async () => {
       const closedBefore = await trades.getTradeDetail(closed);
       const result = await trades.recalculateOpenTradesForInstrument(coinInstrumentId);
-      expect(result).toMatchObject({ openTrades: 3, changed: 2, closedUntouched: 1, contractSize: 1, rederivedFromValue: 1 });
+      expect(result).toMatchObject({ openTrades: 4, changed: 3, closedUntouched: 1, contractSize: 1, rederivedFromValue: 2 });
+
+      // Sized from risk: units scale by old ÷ new contract size, so the risk at the stop stays 20.
+      const k = await trades.getTradeDetail(byRisk);
+      expect(k!.trade.quantity).toBeCloseTo(0.02, 6);
+      expect(Math.abs(60_000 - 59_000) * k!.trade.quantity * k!.crypto!.contractSize).toBeCloseTo(20, 6);
 
       // Typed as 654.91 USD: the unit count is re-derived so the position keeps its value (0.0109 BTC, not 1.09 BTC).
       const v = await trades.getTradeDetail(byValue);
@@ -296,7 +310,7 @@ describe.skipIf(!TEST_URL)("trading journal: trade context fields (Postgres)", (
       expect(c!.trade.updatedAt.getTime()).toBe(closedBefore!.trade.updatedAt.getTime());
 
       // A second run finds nothing left to change.
-      expect(await trades.recalculateOpenTradesForInstrument(coinInstrumentId)).toMatchObject({ openTrades: 3, changed: 0 });
+      expect(await trades.recalculateOpenTradesForInstrument(coinInstrumentId)).toMatchObject({ openTrades: 4, changed: 0 });
     });
   });
 });

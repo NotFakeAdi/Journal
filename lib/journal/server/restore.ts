@@ -154,13 +154,13 @@ function checkTradeContext(rows: Row[], problems: string[]) {
       const s = size as Record<string, unknown>;
       const ok =
         typeof size === "object" &&
-        (s.unit === "quote" || s.unit === "base") &&
+        (s.unit === "quote" || s.unit === "base" || s.unit === "risk") &&
         typeof s.amount === "number" &&
         Number.isFinite(s.amount) &&
         typeof s.currency === "string" &&
         typeof s.price === "number" &&
         Number.isFinite(s.price);
-      if (!ok) problems.push(`${label} row ${index + 1}, sizeInput: must be empty or { unit: "quote" | "base", amount, currency, price }.`);
+      if (!ok) problems.push(`${label} row ${index + 1}, sizeInput: must be empty or { unit: "quote" | "base" | "risk", amount, currency, price }.`);
     }
   });
 }

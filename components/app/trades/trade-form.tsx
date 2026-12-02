@@ -39,15 +39,22 @@ import {
 import { resolvePosition, summarizeFills } from "@/lib/journal/calc/fills";
 import {
   contractSizeWarning,
+  detectRiskSize,
   detectSizeUnit,
+  isMoneyToken,
   marginFor,
   quantityToQuote,
   quoteAmountFor,
   quoteToQuantity,
+  riskAmountFor,
+  riskAmountText,
+  riskToQuantity,
   roundingMatters,
   sizeTokens,
   sizeUnitLabel,
   sizingNeedsPrice,
+  type RiskSizing,
+  type RiskToQuantity,
   type SizeUnit,
   type SizingSpec,
 } from "@/lib/journal/calc/sizing";
@@ -249,9 +256,61 @@ export function TradeForm({
     return parsed && "value" in parsed && parsed.value > 0 ? parsed.value : null;
   })();
   const conversion = sizeUnit === "quote" && sizingSpec && typedAmount !== null ? quoteToQuantity(sizingSpec, typedAmount, sizePrice) : null;
+
+  // Size from risk: the risk typed in the account currency, the size worked out
+  // from the entry (or the fills' average entry) and the stop, valued as the engine values risk.
+  const cryptoSpec: CryptoSpec | null =
+    assetClass === "crypto" && instrument
+      ? {
+          marketType: instrument.marketType as CryptoSpec["marketType"],
+          contractType: instrument.contractType as CryptoSpec["contractType"],
+          baseAsset: instrument.baseAsset,
+          quoteCurrency: instrument.quoteCurrency,
+          settlementCurrency: instrument.settlementCurrency,
+          contractSize: num(form.contractSize) ?? instrument.contractSize,
+          makerFeeRate: instrument.makerFeeRate,
+          takerFeeRate: instrument.takerFeeRate,
+        }
+      : null;
+  const riskSizing: RiskSizing | null =
+    instrument && (forexSpec || cryptoSpec)
+      ? {
+          engine: forexSpec
+            ? { assetClass: "forex", spec: forexSpec, rate: needsForexRate ? (num(form.quoteToAccountRate) ?? null) : null }
+            : { assetClass: "crypto", spec: cryptoSpec as CryptoSpec, rate: num(form.settlementToAccountRate) ?? null },
+          quantityPrecision: instrument.quantityPrecision,
+          direction: form.direction,
+          entry: sizePrice,
+          stop: num(form.stopLoss) ?? null,
+          accountCurrency,
+        }
+      : null;
+  const sizedFromRisk = sizeUnit === "risk";
+  /** The risk typed, in the account currency, when sizing from risk. */
+  const typedRisk = (() => {
+    if (!sizedFromRisk) return null;
+    const read = riskAmountText(form.sizeAmount, accountCurrency);
+    if (read.unknown) return null;
+    const parsed = parseTypedNumber(read.amount, { label: "risk" });
+    return parsed && "value" in parsed && parsed.value > 0 ? parsed.value : null;
+  })();
+  const riskSize: RiskToQuantity | null = sizedFromRisk && riskSizing && typedRisk !== null ? riskToQuantity(riskSizing, typedRisk) : null;
+  // Sized from risk, R is measured against the risk typed: the initial risk is entered by hand as that amount.
+  const riskBasis: TradeFormInitial["riskBasis"] = sizedFromRisk ? "manual" : form.riskBasis;
+  const manualRiskValue = sizedFromRisk ? typedRisk : form.riskBasis === "manual" ? (num(form.manualRisk) ?? null) : null;
+
   /** The size in the instrument's unit, whichever unit was typed. */
-  const quantityText = sizeUnit === "quote" ? (conversion?.ok && sizingSpec ? formatPlaces(conversion.quantity, sizingSpec.quantityPrecision) : "") : form.quantity;
-  const sized = { ...form, quantity: quantityText, sizeUnit };
+  const quantityText =
+    sizeUnit === "quote"
+      ? conversion?.ok && sizingSpec
+        ? formatPlaces(conversion.quantity, sizingSpec.quantityPrecision)
+        : ""
+      : sizedFromRisk
+        ? riskSize?.ok && sizingSpec
+          ? formatPlaces(riskSize.quantity, sizingSpec.quantityPrecision)
+          : ""
+        : form.quantity;
+  const sized = { ...form, quantity: quantityText, sizeUnit, riskBasis };
   const sizeWarning =
     assetClass === "crypto" && instrument
       ? contractSizeWarning(
@@ -298,25 +357,12 @@ export function TradeForm({
             otherCosts: num(form.otherCosts),
             quoteToAccountRate: needsForexRate ? num(form.quoteToAccountRate) : null,
             manualGross: manualGrossFor(forexCommission, num(form.swap)),
-            manualRisk: form.riskBasis === "manual" ? num(form.manualRisk) : null,
+            manualRisk: manualRiskValue,
           },
           forexSpec,
         )
       : null;
 
-  const cryptoSpec: CryptoSpec | null =
-    assetClass === "crypto" && instrument
-      ? {
-          marketType: instrument.marketType as CryptoSpec["marketType"],
-          contractType: instrument.contractType as CryptoSpec["contractType"],
-          baseAsset: instrument.baseAsset,
-          quoteCurrency: instrument.quoteCurrency,
-          settlementCurrency: instrument.settlementCurrency,
-          contractSize: num(form.contractSize) ?? instrument.contractSize,
-          makerFeeRate: instrument.makerFeeRate,
-          takerFeeRate: instrument.takerFeeRate,
-        }
-      : null;
   const cryptoFees = cryptoSpec
     ? resolveCryptoFees(
         cryptoSpec,
@@ -355,7 +401,7 @@ export function TradeForm({
           otherCosts: num(form.otherCosts),
           settlementToAccountRate: num(form.settlementToAccountRate),
           manualGross: manualGrossFor(enteredFees, num(form.funding)),
-          manualRisk: form.riskBasis === "manual" ? num(form.manualRisk) : null,
+          manualRisk: manualRiskValue,
         },
         cryptoSpec,
       )
@@ -412,6 +458,7 @@ export function TradeForm({
     calcIssues: allIssues,
     now,
     sizing: sizingSpec ? { spec: sizingSpec, price: sizePrice, tokens: tokens ?? undefined } : null,
+    riskSizing,
   });
   const issues: TradeIssues = { ...validated, ...serverIssues };
   const live = useLiveIssues<TradeIssueKey>(issues);
@@ -420,6 +467,7 @@ export function TradeForm({
   const apply = (key: TradeIssueKey) => (value: string) => {
     const action = parseTradeSuggestion(value);
     if (action?.kind === "sizeAmount") return setSize({ sizeUnit: "quote", sizeAmount: action.value });
+    if (action?.kind === "riskAmount") return setSize({ sizeUnit: "risk", sizeAmount: action.value });
     if (action?.kind === "baseSize") return setSize({ sizeUnit: "base", quantity: action.quantity });
     if (action?.kind === "setList") {
       if (key === "emotionBefore" || key === "emotionDuring" || key === "emotionAfter") return set(key, joinTags(action.items));
@@ -485,13 +533,15 @@ export function TradeForm({
       stopLoss: num(form.stopLoss) ?? null,
       takeProfit: num(form.takeProfit) ?? null,
       quantity: num(quantityText) ?? (position.quantity || 0),
-      // What was typed when the size was entered as money; null when it was typed in the instrument's unit.
+      // What was typed when the size was entered as money or worked out from a risk; null when it was typed in the instrument's unit.
       sizeInput:
         sizeUnit === "quote" && conversion?.ok && typedAmount !== null
           ? { unit: "quote" as const, amount: typedAmount, currency: quoteCurrency, price: sizePrice ?? position.entry }
-          : null,
-      riskBasis: form.riskBasis,
-      manualRisk: num(form.manualRisk) ?? null,
+          : sizedFromRisk && riskSize?.ok && typedRisk !== null
+            ? { unit: "risk" as const, amount: typedRisk, currency: accountCurrency.toUpperCase(), price: sizePrice ?? position.entry }
+            : null,
+      riskBasis,
+      manualRisk: sizedFromRisk ? typedRisk : (num(form.manualRisk) ?? null),
       balanceAtEntry: num(form.balanceAtEntry) ?? null,
       commission: num(form.commission) ?? 0,
       otherCosts: num(form.otherCosts) ?? 0,
@@ -600,21 +650,41 @@ export function TradeForm({
     setDirty(true);
     clearServerIssue("quantity");
   }
-  /** Typing in the size field. A unit word or sign ("$654.91", "654.91 usd", "0.011 btc") switches the unit to match, and says so. */
+  /**
+   * Typing in the size field. A unit word or sign ("$654.91", "654.91 usd", "0.011 btc") switches the unit to match, and says so;
+   * so does a risk ("risk 20", "$20 risk", "20R$").
+   */
   function typeSize(text: string) {
+    const risk = sizingSpec ? detectRiskSize(text, accountCurrency) : null;
+    if (risk) {
+      setSizeNote("Read as risk");
+      return setSize({ sizeUnit: "risk", sizeAmount: risk.amount });
+    }
     const d = tokens && sizingSpec ? detectSizeUnit(text, tokens) : null;
+    if (sizeUnit === "risk") {
+      // The account currency's signs belong to the risk ("$20"); the instrument's unit or another currency switches.
+      const other = d?.unit === "base" || (d?.unit === "quote" && !!d.token && !isMoneyToken(d.token, accountCurrency));
+      if (!other) {
+        const read = riskAmountText(text, accountCurrency);
+        return setSize({ sizeAmount: read.unknown ? text : read.amount });
+      }
+    }
     if (d?.unit) {
       setSizeNote(`Read as ${d.unit === "quote" ? quoteCurrency : unitLabel} (from “${d.token}”)`);
       return setSize(d.unit === "quote" ? { sizeUnit: "quote", sizeAmount: d.amount } : { sizeUnit: "base", quantity: d.amount });
     }
     setSize(sizeUnit === "quote" ? { sizeAmount: text } : { quantity: text });
   }
-  /** The unit switch: the same size, shown in the other unit. */
+  /** The unit switch: the same size, shown in the other unit (or as the risk it carries at the stop). */
   function chooseSizeUnit(unit: SizeUnit) {
     setSizeNote(null);
     if (unit === sizeUnit || !sizingSpec) return;
     if (unit === "base") return setSize({ sizeUnit: "base", quantity: quantityText || form.quantity });
-    const q = num(form.quantity);
+    const q = num(quantityText || form.quantity);
+    if (unit === "risk") {
+      const fromSize = q !== undefined && riskSizing ? riskAmountFor(riskSizing, q) : null;
+      return setSize({ sizeUnit: "risk", sizeAmount: fromSize ?? (form.riskBasis === "manual" ? form.manualRisk : "") });
+    }
     setSize({ sizeUnit: "quote", sizeAmount: (q !== undefined && quoteAmountFor(sizingSpec, q, sizePrice)) || "" });
   }
   function chooseAccount(id: string) {
@@ -693,10 +763,50 @@ export function TradeForm({
     sizingSpec && assetClass === "crypto" && sizingSpec.kind !== "inverse" && sizingSpec.contractSize !== 1 && instrument
       ? ` (each unit is ${formatPlaces(sizingSpec.contractSize, 8).replace(/\.?0+$/, "")} ${instrument.baseAsset}, so = ${formatPlaces(q * sizingSpec.contractSize, 8).replace(/\.?0+$/, "")} ${instrument.baseAsset})`
       : "";
+  /** A risk in the account currency, never shown as more than it is: cents are rounded down ("$19.99" for 19.9985). */
+  const riskText = (n: number) => {
+    const cur = accountCurrency.toUpperCase();
+    const text = n !== 0 && Math.abs(n) < 0.01 ? formatPlaces(n, 8) : fmt(Math.floor(round(n * 100, 6)) / 100);
+    const sign = { USD: "$", EUR: "€", GBP: "£" }[cur];
+    return sign ? `${sign}${text}` : `${text} ${cur}`;
+  };
+  const stopValue = num(form.stopLoss);
+  /** What sizing from risk still needs, in plain words; null when the entry and the stop are both there. */
+  const riskNeeds = (() => {
+    const hasEntry = !!(sizePrice && sizePrice > 0);
+    const hasStop = !!(stopValue && stopValue > 0);
+    if (hasEntry && hasStop) return null;
+    const what = !hasEntry && !hasStop ? "the entry price and the stop loss" : !hasEntry ? "the entry price" : "a stop loss";
+    return `Sizing from risk needs ${what}: the size is the risk divided by what one ${unitLabel.replace(/^(lots|contracts|units)$/, (u) => u.slice(0, -1))} loses between the entry and the stop.`;
+  })();
+  const riskLine = (): string => {
+    if (!riskSizing || !sizingSpec) return `Choose ${assetClass === "forex" ? "a pair" : "an instrument"} to size the position.`;
+    if (riskNeeds) return riskNeeds;
+    if (!riskSize || !riskSize.ok) {
+      switch (riskSize?.reason) {
+        case "stopSide":
+          return "The size can't be worked out from the risk: the stop is on the wrong side of the entry.";
+        case "rate":
+          return `The size can't be worked out yet: the loss at the stop is in ${riskSize.from}, and a ${riskSize.from}→${riskSize.to} rate is needed (enter it below).`;
+        case "contractSize":
+          return "The size can't be worked out: the instrument needs a contract size.";
+        case "tooSmall":
+          return `Too small to size: the smallest size, ${fmtQty(riskSize.minimum)} ${unitLabel}, risks ${riskSize.minimumRisk !== null ? riskText(riskSize.minimumRisk) : "more"} at this stop.`;
+        default:
+          return `Type the risk in ${accountCurrency}; the size is worked out from the entry and the stop.`;
+      }
+    }
+    const shownUnit = sizingSpec.contractSize !== 1 && assetClass === "crypto" && sizingSpec.kind !== "inverse" ? "units" : unitLabel;
+    const conv = riskSize.conversion ? `, ${riskSize.conversion.from}→${riskSize.conversion.to} ${riskSize.conversion.method === "rate entered with the trade" ? "at the rate entered" : riskSize.conversion.rate === 1 ? "at 1:1" : "at the stop price"}` : "";
+    const down = riskSize.rounded && riskText(riskSize.risk) !== riskText(riskSize.typed) ? ` (rounded down from ${riskText(riskSize.typed)})` : "";
+    return `= ${fmtQty(riskSize.quantity)} ${shownUnit}${realCoins(riskSize.quantity)} · risk ${riskText(riskSize.risk)} at stop ${fmt(stopValue, "", instrument?.pricePrecision ?? 2)}${conv}${down}`;
+  };
   /** The line under the size: the same size in the other unit, always shown. */
   const sizeConversionLine: ReactNode = !sizingSpec
     ? `Choose ${assetClass === "forex" ? "a pair" : "an instrument"} to size the position.`
-    : sizeUnit === "quote"
+    : sizedFromRisk
+      ? riskLine()
+      : sizeUnit === "quote"
       ? conversion?.ok
         ? `= ${fmtQty(conversion.quantity)} ${sizingSpec.contractSize !== 1 && assetClass === "crypto" && sizingSpec.kind !== "inverse" ? "units" : unitLabel}${realCoins(conversion.quantity)}${sizingSpec.kind === "inverse" ? ` at ${fmt(sizingSpec.contractSize, quoteCurrency, 2)} per contract` : ` at ${priceWord} ${fmt(sizePrice, "", instrument?.pricePrecision ?? 2)}`}${
             roundingMatters(conversion)
@@ -876,14 +986,14 @@ export function TradeForm({
                       {...ip("quantity")}
                       inputMode="decimal"
                       autoComplete="off"
-                      value={sizeUnit === "quote" ? form.sizeAmount : form.quantity}
+                      value={sizeUnit === "base" ? form.quantity : form.sizeAmount}
                       onChange={(e) => typeSize(e.target.value)}
-                      placeholder={sizeUnit === "quote" ? "e.g. 650" : undefined}
+                      placeholder={sizeUnit === "quote" ? "e.g. 650" : sizedFromRisk ? "e.g. 20" : undefined}
                       aria-describedby={`${fid("quantity")}-conversion`}
-                      className="pr-14"
+                      className={sizedFromRisk ? "pr-20" : "pr-14"}
                     />
                     <span aria-hidden className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-[0.75rem] text-muted">
-                      {sizeUnit === "quote" ? quoteCurrency : unitLabel}
+                      {sizeUnit === "quote" ? quoteCurrency : sizedFromRisk ? `${accountCurrency} risk` : unitLabel}
                     </span>
                   </div>
                   {sizingSpec ? (
@@ -892,6 +1002,7 @@ export function TradeForm({
                         [
                           ["quote", quoteCurrency],
                           ["base", unitLabel],
+                          ["risk", "Risk"],
                         ] as const
                       ).map(([u, label]) => (
                         <button
@@ -899,10 +1010,16 @@ export function TradeForm({
                           type="button"
                           role="radio"
                           aria-checked={sizeUnit === u}
-                          title={u === "quote" ? `Enter the position's value in ${quoteCurrency}` : `Enter the size in ${unitLabel}`}
+                          title={
+                            u === "quote"
+                              ? `Enter the position's value in ${quoteCurrency}`
+                              : u === "risk"
+                                ? `Enter the risk in ${accountCurrency}; the size is worked out from the entry and the stop`
+                                : `Enter the size in ${unitLabel}`
+                          }
                           onClick={() => chooseSizeUnit(u)}
                           className={cx(
-                            "h-10 border px-2.5 text-[0.8125rem] font-medium transition-colors first:border-r-0",
+                            "h-10 border px-2.5 text-[0.8125rem] font-medium transition-colors [&:not(:last-child)]:border-r-0",
                             sizeUnit === u ? "border-ink bg-ink text-paper" : "border-rule-soft text-ink hover:border-ink",
                           )}
                         >
@@ -962,12 +1079,18 @@ export function TradeForm({
             <SubHead>Risk</SubHead>
             <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
               <F field="riskBasis" label="Initial risk from">
-                <Select value={form.riskBasis} onChange={(e) => set("riskBasis", e.target.value as "stop_loss" | "manual")}>
-                  <option value="stop_loss">The stop loss</option>
-                  <option value="manual">Entered by hand</option>
-                </Select>
+                {sizedFromRisk ? (
+                  <p className="flex min-h-10 items-center text-sm text-ink-2">
+                    {typedRisk !== null ? `The risk typed in the size: ${riskText(typedRisk)}. R is measured against it.` : "The risk typed in the size. R is measured against it."}
+                  </p>
+                ) : (
+                  <Select value={form.riskBasis} onChange={(e) => set("riskBasis", e.target.value as "stop_loss" | "manual")}>
+                    <option value="stop_loss">The stop loss</option>
+                    <option value="manual">Entered by hand</option>
+                  </Select>
+                )}
               </F>
-              {form.riskBasis === "manual" ? (
+              {!sizedFromRisk && form.riskBasis === "manual" ? (
                 <F field="manualRisk" label={`Initial risk (${accountCurrency})`} htmlFor={fid("manualRisk")} error={msg("manualRisk")}>
                   <Input {...ip("manualRisk")} inputMode="decimal" value={form.manualRisk} onChange={(e) => set("manualRisk", e.target.value)} />
                 </F>
@@ -1373,6 +1496,7 @@ export function TradeForm({
               <PreviewRow label="Gross P&L" value={signed(result?.gross, accountCurrency)} />
               <PreviewRow label="Net P&L" value={signed(result?.net, accountCurrency)} strong />
               <PreviewRow label="Initial risk" value={fmt(result?.initialRisk, accountCurrency)} />
+              {sizedFromRisk ? <PreviewRow label="Risk at stop" value={riskSize?.ok ? riskText(riskSize.risk) : "—"} /> : null}
               <PreviewRow label="Risk" value={result?.riskPct != null ? `${fmt(result.riskPct, "", 2)}%` : "—"} />
               <PreviewRow label="Planned R:R" value={result?.plannedRR != null ? `${fmt(result.plannedRR, "", 2)}R` : "—"} />
               <PreviewRow label="Actual R" value={result?.realizedR != null ? `${signed(result.realizedR, "", 2)}R` : "—"} strong />

@@ -28,8 +28,12 @@ export const CONFLUENCE_SUGGESTIONS = [
   "Equal highs/lows",
 ] as const;
 
-/** How the size was typed (stored with the trade): money in the quote currency, or the instrument's unit. */
-export type SizeInput = { unit: "quote" | "base"; amount: number; currency: string; price: number };
+/**
+ * How the size was typed (stored with the trade): money in the quote currency,
+ * the instrument's unit, or the risk in the account currency ("risk": the size
+ * was worked out from the entry and the stop).
+ */
+export type SizeInput = { unit: "quote" | "base" | "risk"; amount: number; currency: string; price: number };
 
 export type TradeMediaRow = { mediaId: string; kind: TradeMediaKind; caption: string; position: number };
 /** `executedAt` (like the form's openedAt/closedAt) is an ISO instant; see isoToLocalInput. */
@@ -50,9 +54,9 @@ export type TradeFormInitial = {
   takeProfit: string;
   /** Always in the instrument's unit (coins, contracts, lots). With sizeUnit "quote" it is derived from sizeAmount. */
   quantity: string;
-  /** Which unit the size field shows: "quote" = money (e.g. USD), "base" = the instrument's unit. */
-  sizeUnit: "quote" | "base";
-  /** The amount typed in the quote currency, when sizeUnit is "quote". */
+  /** Which unit the size field shows: "quote" = money (e.g. USD), "base" = the instrument's unit, "risk" = the risk in the account currency. */
+  sizeUnit: "quote" | "base" | "risk";
+  /** The amount typed in the quote currency (sizeUnit "quote"), or the risk in the account currency (sizeUnit "risk"). */
   sizeAmount: string;
   riskBasis: "stop_loss" | "manual";
   manualRisk: string;
@@ -283,9 +287,9 @@ export function tradeDetailToFormInitial(detail: {
     stopLoss: n2s(t.stopLoss),
     takeProfit: n2s(t.takeProfit),
     quantity: n2s(t.quantity),
-    // A size typed in money comes back in money, so the switch and the amount are as they were saved.
-    sizeUnit: t.sizeInput?.unit === "quote" ? "quote" : "base",
-    sizeAmount: t.sizeInput?.unit === "quote" ? n2s(t.sizeInput.amount) : "",
+    // A size typed in money (or worked out from a risk) comes back that way, so the switch and the amount are as they were saved.
+    sizeUnit: t.sizeInput?.unit === "quote" || t.sizeInput?.unit === "risk" ? t.sizeInput.unit : "base",
+    sizeAmount: t.sizeInput?.unit === "quote" || t.sizeInput?.unit === "risk" ? n2s(t.sizeInput.amount) : "",
     riskBasis: t.riskBasis,
     manualRisk: t.riskBasis === "manual" ? n2s(t.initialRisk) : "",
     balanceAtEntry: n2s(t.balanceAtEntry),

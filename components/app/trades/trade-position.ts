@@ -22,7 +22,7 @@ export type PositionInput = {
   baseAsset?: string | null;
   quoteCurrency?: string | null;
   pricePrecision?: number | null;
-  sizeInput?: { unit: "quote" | "base"; amount: number; currency: string; price: number } | null;
+  sizeInput?: { unit: "quote" | "base" | "risk"; amount: number; currency: string; price: number } | null;
 };
 
 const finite = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v);
@@ -74,10 +74,16 @@ export function positionText(p: PositionInput): string {
   return `${size} (≈ ${grouped(n, 2)} ${p.quoteCurrency} at ${grouped(p.entryPrice, places)})`;
 }
 
-/** "Entered as 654.91 USD" (at the typed price when it differs from the entry), or null when the size was typed in units. */
+/**
+ * "Entered as 654.91 USD" (at the typed price when it differs from the entry),
+ * "Sized from 20.00 USD risk" for a size worked out from the risk, or null when
+ * nothing was recorded.
+ */
 export function sizeInputText(p: PositionInput): string | null {
   const s = p.sizeInput;
   if (!s || !finite(s.amount)) return null;
+  // A risk in a coin (an inverse trade on a BTC account) can be under a cent: keep its digits.
+  if (s.unit === "risk") return `Sized from ${s.amount < 0.01 ? trimmed(s.amount) : grouped(s.amount, 2)} ${s.currency} risk`;
   const amount = s.unit === "quote" ? grouped(s.amount, 2) : trimmed(s.amount);
   const places = Math.min(10, Math.max(0, p.pricePrecision ?? 2));
   const at = finite(s.price) && s.price !== p.entryPrice ? ` at ${grouped(s.price, places)}` : "";

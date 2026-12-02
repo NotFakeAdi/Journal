@@ -58,15 +58,22 @@ const wordList = (one: string, many: string, maxItems: number, maxLength: number
     .pipe(z.array(z.string()).max(maxItems, { error: `Add at most ${maxItems} ${many}; remove some.` }))
     .default([]);
 
-export const SIZE_INPUT_UNITS = ["quote", "base"] as const;
+export const SIZE_INPUT_UNITS = ["quote", "base", "risk"] as const;
 
 /**
  * How the position size was typed (e.g. 654.91 USD at 59,235.47). Stored as
  * typed, for display only: `quantity` stays the authoritative size and no
  * figure is ever recomputed from this.
+ *
+ *   "quote": amount in the quote currency, converted at `price`;
+ *   "base":  amount in the instrument's unit;
+ *   "risk":  amount is the risk in the account currency (`currency`), the size
+ *            worked out from the entry (`price`) and the stop. The trade's
+ *            initial risk is that amount (riskBasis "manual").
+ * Older rows hold "quote" or "base" only; both still parse.
  */
 export const sizeInputSchema = z.object({
-  unit: z.enum(SIZE_INPUT_UNITS, { error: "Size entered as: choose the quote currency (e.g. USD) or the instrument's own unit (e.g. BTC)." }),
+  unit: z.enum(SIZE_INPUT_UNITS, { error: "Size entered as: choose the quote currency (e.g. USD), the instrument's own unit (e.g. BTC), or the risk (e.g. 20 USD)." }),
   amount: positive("size as entered", "654.91"),
   currency: z
     .string({ error: "Size entered as: enter the currency or unit, e.g. USD or BTC." })
