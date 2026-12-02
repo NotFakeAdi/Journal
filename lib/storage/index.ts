@@ -8,6 +8,7 @@ import {
   PutObjectCommand,
   S3Client,
 } from "@aws-sdk/client-s3";
+import { eq } from "drizzle-orm";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 import { localDataDir } from "../env";
 import { generateToken, hmac } from "../auth/crypto";
@@ -28,7 +29,7 @@ import { mediaIdFromStorageKey, mediaUrl } from "../media/url";
 
 export type UploadTarget = { method: "PUT"; url: string; headers: Record<string, string> };
 
-export type StorageDriver = "local" | "s3";
+export type StorageDriver = "local" | "s3" | "db";
 
 export interface Storage {
   driver: StorageDriver;
@@ -86,6 +87,40 @@ const localStorage: Storage = {
     } catch {
       return false;
     }
+  },
+};
+
+/* --------------------------------- db ------------------------------------ */
+
+/**
+ * Bytes in Postgres (`media_objects`). For hosts without a disk where no object
+ * store is wanted (Vercel). Uploads go through the same signed, owner-only
+ * PUT /media/upload route as `local`, so they are capped by the host's request
+ * body limit (Vercel: 4.5 MB) — MAX_UPLOAD_BYTES is set below that.
+ */
+const dbStorage: Storage = {
+  driver: "db",
+  createUploadTarget: (key, contentType, size) => localStorage.createUploadTarget(key, contentType, size),
+  async get(key) {
+    const { db, schema } = await import("@/db");
+    const [row] = await db().select({ body: schema.mediaObjects.body }).from(schema.mediaObjects).where(eq(schema.mediaObjects.key, key)).limit(1);
+    return row ? Buffer.from(row.body) : null;
+  },
+  async put(key, body, contentType) {
+    const { db, schema } = await import("@/db");
+    await db()
+      .insert(schema.mediaObjects)
+      .values({ key, body, contentType, sizeBytes: body.length })
+      .onConflictDoUpdate({ target: schema.mediaObjects.key, set: { body, contentType, sizeBytes: body.length } });
+  },
+  async delete(key) {
+    const { db, schema } = await import("@/db");
+    await db().delete(schema.mediaObjects).where(eq(schema.mediaObjects.key, key));
+  },
+  async exists(key) {
+    const { db, schema } = await import("@/db");
+    const [row] = await db().select({ key: schema.mediaObjects.key }).from(schema.mediaObjects).where(eq(schema.mediaObjects.key, key)).limit(1);
+    return !!row;
   },
 };
 
@@ -170,11 +205,13 @@ const s3Storage: Storage = {
 
 export function storage(): Storage {
   const configured = process.env.STORAGE_DRIVER;
-  const driver: StorageDriver = configured === "s3" ? "s3" : "local";
+  // On Vercel (no persistent disk) the default is the database driver.
+  const driver: StorageDriver =
+    configured === "s3" ? "s3" : configured === "db" || (!configured && process.env.VERCEL) ? "db" : "local";
   if (driver === "local" && process.env.VERCEL) {
-    throw new Error("Local storage cannot be used on Vercel. Set STORAGE_DRIVER=s3 (Cloudflare R2 or any S3-compatible bucket).");
+    throw new Error("Local storage cannot be used on Vercel. Set STORAGE_DRIVER=db (images in Postgres) or s3.");
   }
-  return driver === "s3" ? s3Storage : localStorage;
+  return driver === "s3" ? s3Storage : driver === "db" ? dbStorage : localStorage;
 }
 
 /**

@@ -15,6 +15,13 @@
       "when": 1796144952968,
       "tag": "0001_seed_eurusd",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1796208863541,
+      "tag": "0002_media_objects",
+      "breakpoints": true
     }
   ]
 }

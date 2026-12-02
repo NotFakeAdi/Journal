@@ -170,7 +170,7 @@ export function MediaPickerDialog({
         {items.length === 0 && !loading ? (
           <div className="border border-dashed border-rule-soft px-6 py-14 text-center">
             <p className="headline text-xl">{query ? "No images match that search" : "Your media library is empty"}</p>
-            <p className="mt-2 text-sm text-muted">Drop images here or use Upload. JPEG, PNG, WebP, AVIF or GIF up to 25 MB.</p>
+            <p className="mt-2 text-sm text-muted">Drop images here or use Upload. JPEG, PNG, WebP, AVIF or GIF up to 4 MB.</p>
           </div>
         ) : (
           <ul className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-5">

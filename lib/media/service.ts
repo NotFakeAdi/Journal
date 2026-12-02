@@ -19,7 +19,8 @@ export { mediaUrl } from "./url";
  * SVG is intentionally not accepted (it can carry script).
  */
 
-export const MAX_UPLOAD_BYTES = 25 * 1024 * 1024;
+/** 4 MB: under Vercel's 4.5 MB request-body limit, since db/local uploads pass through a function. Chart screenshots are far smaller. */
+export const MAX_UPLOAD_BYTES = 4 * 1024 * 1024;
 export const ALLOWED_MIME = {
   "image/jpeg": "jpg",
   "image/png": "png",
@@ -80,7 +81,7 @@ export async function createUpload(input: { filename: string; contentType: strin
   const contentType = input.contentType.toLowerCase();
   if (!Object.hasOwn(ALLOWED_MIME, contentType)) throw new MediaError("Unsupported file type. Use JPEG, PNG, WebP, AVIF or GIF.");
   if (!Number.isInteger(input.size) || input.size <= 0) throw new MediaError("The file is empty.");
-  if (input.size > MAX_UPLOAD_BYTES) throw new MediaError("Images must be 25 MB or smaller.");
+  if (input.size > MAX_UPLOAD_BYTES) throw new MediaError("Images must be 4 MB or smaller.");
 
   const [row] = await db()
     .insert(schema.media)
@@ -115,7 +116,7 @@ export async function finalizeUpload(mediaId: string): Promise<MediaItem> {
     throw new MediaError(message);
   };
 
-  if (original.length > MAX_UPLOAD_BYTES) return fail("Images must be 25 MB or smaller.");
+  if (original.length > MAX_UPLOAD_BYTES) return fail("Images must be 4 MB or smaller.");
 
   let meta: SharpMetadata;
   try {

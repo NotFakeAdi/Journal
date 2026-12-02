@@ -40,8 +40,8 @@ npm run dev                       # http://localhost:3000
 | `AUTH_SECRET` | recommended | 32+ chars. Keys session/IP hashes and upload signatures. If it is unset in production, one is generated once and stored in `app_secrets`. |
 | `OWNER_ACCESS_CODE_HASH` | optional | The access-code hash. When unset, the hash stored in the database is used. |
 | `NEXT_PUBLIC_SITE_URL` | yes in prod | Base URL used for share links. |
-| `STORAGE_DRIVER` | yes in prod | `local` (development only) or `s3`. |
-| `S3_ENDPOINT`, `S3_REGION`, `S3_BUCKET`, `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY` | with `s3` | A **private** S3-compatible bucket, e.g. Cloudflare R2. Browsers upload with presigned PUTs; images are only ever read back through `/media/<id>` after an access check. The bucket needs CORS allowing PUT from your site's origin. |
+| `STORAGE_DRIVER` | optional | `local` (development, files on disk), `db` (images stored in Postgres, 4 MB each; the default on Vercel) or `s3` (a private S3-compatible bucket). |
+| `S3_ENDPOINT`, `S3_REGION`, `S3_BUCKET`, `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY` | only with `s3` | A **private** S3-compatible bucket, e.g. Cloudflare R2. Browsers upload with presigned PUTs; images are only ever read back through `/media/<id>` after an access check. The bucket needs CORS allowing PUT from your site's origin. |
 | `LOCAL_DATA_DIR` | optional | Where `local` storage and the embedded database keep files. Default `~/.journal-data`. |
 | `TRUST_PROXY_HEADERS` | optional | Set to `1` only behind a proxy that overwrites `x-forwarded-for`. On Vercel these headers are trusted automatically. |
 | `TEST_DATABASE_URL` | optional | Database for integration tests. Default: `journal_test` on the local embedded server. |
@@ -68,14 +68,14 @@ npm run build
 
 - **Export** (`/export`): CSV files of all, Forex or Crypto trades, plus accounts, transactions and daily journals. There is also a complete JSON backup with every journal table (not secrets, sessions or shares).
 - **Restore** (`/export`, "Restore from backup"): upload a backup JSON, check the preview, then confirm. Restoring only works into an empty journal, runs in one transaction and keeps ids and links. It never overwrites or deletes anything.
-- Screenshot files live in storage, not the database. Back up the bucket (or `LOCAL_DATA_DIR/uploads`) alongside the JSON.
+- With `STORAGE_DRIVER=db` the image bytes live in the `media_objects` table, so a database backup covers them. With `local` or `s3`, back up `LOCAL_DATA_DIR/uploads` or the bucket alongside the JSON.
 
-## Deployment (Vercel + managed Postgres + R2)
+## Deployment (Vercel + Neon Postgres)
 
-1. Create a PostgreSQL database (e.g. Neon) and a private R2 bucket, with CORS allowing PUT from your domain.
-2. Create a Vercel project from this repository. Set the environment variables above, including `STORAGE_DRIVER=s3` and `NEXT_PUBLIC_SITE_URL`.
+1. Create a Vercel project from this repository and connect a Neon Postgres database (Vercel Marketplace, free plan). That sets `DATABASE_URL`.
+2. Set `NEXT_PUBLIC_SITE_URL`. Screenshots are stored in Postgres by default on Vercel, so no bucket is needed.
 3. The `vercel-build` script runs migrations, then `next build`.
 4. Set the access code, either with `npm run access:set` (paste the printed value into `OWNER_ACCESS_CODE_HASH`) or with `npm run access:set -- --store --env-file=<pulled prod env>`.
 5. Open the site and enter your code.
 
-The repository has not been pushed or deployed yet.
+

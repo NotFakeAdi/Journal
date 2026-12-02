@@ -1,6 +1,7 @@
 import { sql } from "drizzle-orm";
 import {
   boolean,
+  customType,
   date,
   numeric,
   index,
@@ -29,6 +30,13 @@ const timestamps = {
     .defaultNow()
     .$onUpdate(() => new Date()),
 };
+
+/** Raw bytes (Postgres bytea); node-postgres returns a Buffer. */
+const bytea = customType<{ data: Buffer; driverData: Buffer }>({
+  dataType() {
+    return "bytea";
+  },
+});
 
 export const mediaStatus = pgEnum("media_status", ["pending", "ready"]);
 
@@ -143,6 +151,19 @@ export const media = pgTable(
     index("media_status_idx").on(t.status),
   ],
 );
+
+/**
+ * Image bytes for STORAGE_DRIVER=db: screenshots live in Postgres itself, so
+ * production needs no object store. Keyed like the other drivers
+ * (`incoming/<id>`, `media/<yyyy>/<mm>/<id>.<ext>`); read only through /media/<id>.
+ */
+export const mediaObjects = pgTable("media_objects", {
+  key: text("key").primaryKey(),
+  body: bytea("body").notNull(),
+  contentType: text("content_type").notNull(),
+  sizeBytes: integer("size_bytes").notNull(),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+});
 
 export const activityLog = pgTable(
   "activity_log",
