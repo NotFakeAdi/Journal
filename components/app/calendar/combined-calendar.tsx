@@ -68,9 +68,15 @@ export async function CombinedCalendarPageBody({ searchParams, basePath }: { sea
             <dd className="font-mono tabular">{moneyRow(calendar.monthTotal.byCurrency)}</dd>
           </div>
           <div>
-            <dt className="meta">Trades</dt>
+            <dt className="meta">Closed trades</dt>
             <dd className="font-mono tabular">{calendar.monthTotal.trades}</dd>
           </div>
+          {calendar.monthTotal.open > 0 ? (
+            <div>
+              <dt className="meta">Open</dt>
+              <dd className="font-mono tabular">{calendar.monthTotal.open}</dd>
+            </div>
+          ) : null}
           <div>
             <dt className="meta">W/L/BE</dt>
             <dd className="font-mono tabular">
@@ -85,7 +91,7 @@ export async function CombinedCalendarPageBody({ searchParams, basePath }: { sea
       </div>
 
       <div className="overflow-x-auto">
-        <table className="w-full min-w-[56rem] border-collapse text-sm">
+        <table className="w-full min-w-[44rem] border-collapse text-sm">
           <thead>
             <tr>
               {WEEKDAY_LABELS.map((d) => (
@@ -122,15 +128,21 @@ export async function CombinedCalendarPageBody({ searchParams, basePath }: { sea
                             </p>
                           </>
                         ) : (
-                          <p className="meta mt-1">No trades</p>
+                          null
                         )}
+                      {day.open > 0 ? <p className="meta mt-0.5" title="Open trades are shown here but not counted in P&L until they close.">{day.open} open</p> : null}
                       </Link>
                     </td>
                   );
                 })}
                 <td className="p-1.5 text-right align-middle">
-                  <p className="font-mono text-xs tabular">{moneyRow(week.total.byCurrency)}</p>
-                  <p className="meta">{week.total.trades} trades</p>
+                  {week.total.trades > 0 ? (
+                    <>
+                      <p className="font-mono text-xs tabular">{moneyRow(week.total.byCurrency)}</p>
+                      <p className="meta">{week.total.trades} {week.total.trades === 1 ? "trade" : "trades"}</p>
+                    </>
+                  ) : null}
+                  {week.total.open > 0 ? <p className="meta">{week.total.open} open</p> : null}
                 </td>
               </tr>
             ))}

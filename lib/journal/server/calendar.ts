@@ -27,9 +27,11 @@ export type CalendarDay = {
   breakevens: number;
   r: number | null;
   hasJournal: boolean;
+  /** Trades opened that day and still open: shown on the calendar, never in P&L or counts. */
+  open: number;
 };
 
-export type CalendarWeek = { days: CalendarDay[]; total: { net: number; trades: number; r: number | null } };
+export type CalendarWeek = { days: CalendarDay[]; total: { net: number; trades: number; r: number | null; open: number } };
 
 export type CalendarMonth = {
   year: number;
@@ -37,12 +39,19 @@ export type CalendarMonth = {
   from: string;
   to: string;
   weeks: CalendarWeek[];
-  monthTotal: { net: number; trades: number; wins: number; losses: number; breakevens: number; r: number | null };
+  monthTotal: { net: number; trades: number; wins: number; losses: number; breakevens: number; r: number | null; open: number };
 };
 
 const pad2 = (n: number) => String(n).padStart(2, "0");
 
 const money = (v: number) => Math.round(v * 100) / 100;
+
+/** Count of still-open trades per trade date (facts must be loaded with includeAll). */
+function openByDate(facts: { tradeDate: string; status: string }[]): Map<string, number> {
+  const out = new Map<string, number>();
+  for (const f of facts) if (f.status === "open") out.set(f.tradeDate, (out.get(f.tradeDate) ?? 0) + 1);
+  return out;
+}
 
 /** The shared win/loss/breakeven call (calc/metrics outcome()) with the saved breakeven settings. */
 const classify = (net: number, r: number | null, opts: MetricOptions) => outcome({ net, r }, opts);
@@ -61,6 +70,7 @@ export function buildCalendarGrid(
   trades: { tradeDate: string; net: number; r: number | null }[],
   journalDates: Set<string>,
   opts: MetricOptions = {},
+  openByDate: Map<string, number> = new Map(),
 ): CalendarMonth {
   const monthStartKey = `${year}-${pad2(month)}-01`;
   const monthEndKey = calcMonthEnd(monthStartKey);
@@ -77,6 +87,7 @@ export function buildCalendarGrid(
   const weeks: CalendarWeek[] = [];
   let monthNet = 0;
   let monthTrades = 0;
+  let monthOpen = 0;
   let monthWins = 0;
   let monthLosses = 0;
   let monthBreakevens = 0;
@@ -87,6 +98,7 @@ export function buildCalendarGrid(
     const days: CalendarDay[] = [];
     let weekNet = 0;
     let weekTrades = 0;
+    let weekOpen = 0;
     let weekR = 0;
     let weekRCount = 0;
     for (let i = 0; i < 7; i++) {
@@ -111,7 +123,10 @@ export function buildCalendarGrid(
       }
       const r = rCount ? Math.round((rSum / rCount) * 100) / 100 : null;
       const inMonth = date >= monthStartKey && date <= monthEndKey;
-      days.push({ date, inMonth, net: money(net), trades: dayTrades.length, wins, losses, breakevens, r, hasJournal: journalDates.has(date) });
+      const open = openByDate.get(date) ?? 0;
+      weekOpen += open;
+      if (inMonth) monthOpen += open;
+      days.push({ date, inMonth, net: money(net), trades: dayTrades.length, wins, losses, breakevens, r, hasJournal: journalDates.has(date), open });
       weekNet += net;
       weekTrades += dayTrades.length;
       if (inMonth) {
@@ -130,7 +145,7 @@ export function buildCalendarGrid(
         weekRCount += rCount;
       }
     }
-    weeks.push({ days, total: { net: money(weekNet), trades: weekTrades, r: weekRCount ? Math.round((weekR / weekRCount) * 100) / 100 : null } });
+    weeks.push({ days, total: { net: money(weekNet), trades: weekTrades, r: weekRCount ? Math.round((weekR / weekRCount) * 100) / 100 : null, open: weekOpen } });
   }
 
   return {
@@ -140,6 +155,7 @@ export function buildCalendarGrid(
     to: gridEnd,
     weeks,
     monthTotal: {
+      open: monthOpen,
       net: money(monthNet),
       trades: monthTrades,
       wins: monthWins,
@@ -161,6 +177,8 @@ export async function loadCalendarMonth(assetClass: AssetClass, year: number, mo
       assetClass,
       from: gridStart,
       to: gridEnd,
+      // Open trades too: they're marked on their day; isEligible() keeps them out of every figure.
+      includeAll: true,
       accountIds: filter.accountId ? [filter.accountId] : undefined,
       firmId: filter.firmId,
       phaseId: filter.phaseId,
@@ -174,7 +192,7 @@ export async function loadCalendarMonth(assetClass: AssetClass, year: number, mo
   const eligible = facts.filter((t): t is JournalTradeFact & { net: number } => isEligible(t));
   const journalDates = new Set(journalRows.map((r) => r.journalDate));
   const settings = await loadJournalSettings();
-  return buildCalendarGrid(year, month, eligible, journalDates, { breakevenR: settings.breakevenR, breakevenAmount: settings.breakevenAmount });
+  return buildCalendarGrid(year, month, eligible, journalDates, { breakevenR: settings.breakevenR, breakevenAmount: settings.breakevenAmount }, openByDate(facts));
 }
 
 export type DayDetail = {
@@ -196,9 +214,11 @@ export type CombinedCalendarDay = {
   /** Net P&L split by currency — never summed across currencies. */
   byCurrency: { currency: string; net: number }[];
   hasJournal: boolean;
+  /** Still-open trades opened that day (not in P&L or counts). */
+  open: number;
 };
 
-export type CombinedCalendarWeek = { days: CombinedCalendarDay[]; total: { trades: number; r: number | null; byCurrency: { currency: string; net: number }[] } };
+export type CombinedCalendarWeek = { days: CombinedCalendarDay[]; total: { trades: number; r: number | null; byCurrency: { currency: string; net: number }[]; open: number } };
 
 export type CombinedCalendarMonth = {
   year: number;
@@ -206,7 +226,7 @@ export type CombinedCalendarMonth = {
   from: string;
   to: string;
   weeks: CombinedCalendarWeek[];
-  monthTotal: { trades: number; wins: number; losses: number; breakevens: number; r: number | null; byCurrency: { currency: string; net: number }[] };
+  monthTotal: { trades: number; wins: number; losses: number; breakevens: number; r: number | null; byCurrency: { currency: string; net: number }[]; open: number };
 };
 
 /** Same grid as buildCalendarGrid, but keeps money split by currency instead of summing it (Forex and Crypto combined). */
@@ -216,6 +236,7 @@ export function buildCombinedCalendarGrid(
   trades: { tradeDate: string; net: number; currency: string; r: number | null }[],
   journalDates: Set<string>,
   opts: MetricOptions = {},
+  openByDate: Map<string, number> = new Map(),
 ): CombinedCalendarMonth {
   const monthStartKey = `${year}-${pad2(month)}-01`;
   const monthEndKey = calcMonthEnd(monthStartKey);
@@ -235,6 +256,7 @@ export function buildCombinedCalendarGrid(
 
   const weeks: CombinedCalendarWeek[] = [];
   let monthTrades = 0;
+  let monthOpen = 0;
   let monthWins = 0;
   let monthLosses = 0;
   let monthBreakevens = 0;
@@ -245,6 +267,7 @@ export function buildCombinedCalendarGrid(
   for (let wStart = gridStart; wStart <= gridEnd; wStart = addDays(wStart, 7)) {
     const days: CombinedCalendarDay[] = [];
     let weekTrades = 0;
+    let weekOpen = 0;
     let weekR = 0;
     let weekRCount = 0;
     const weekByCurrency = new Map<string, number>();
@@ -270,7 +293,10 @@ export function buildCombinedCalendarGrid(
       }
       const r = rCount ? Math.round((rSum / rCount) * 100) / 100 : null;
       const inMonth = date >= monthStartKey && date <= monthEndKey;
-      days.push({ date, inMonth, trades: dayTrades.length, wins, losses, breakevens, r, byCurrency: toRows(dayByCurrency), hasJournal: journalDates.has(date) });
+      const open = openByDate.get(date) ?? 0;
+      weekOpen += open;
+      if (inMonth) monthOpen += open;
+      days.push({ date, inMonth, trades: dayTrades.length, wins, losses, breakevens, r, byCurrency: toRows(dayByCurrency), hasJournal: journalDates.has(date), open });
       weekTrades += dayTrades.length;
       for (const [currency, net] of dayByCurrency) addCurrency(weekByCurrency, currency, net);
       if (inMonth) {
@@ -289,7 +315,7 @@ export function buildCombinedCalendarGrid(
         weekRCount += rCount;
       }
     }
-    weeks.push({ days, total: { trades: weekTrades, r: weekRCount ? Math.round((weekR / weekRCount) * 100) / 100 : null, byCurrency: toRows(weekByCurrency) } });
+    weeks.push({ days, total: { trades: weekTrades, r: weekRCount ? Math.round((weekR / weekRCount) * 100) / 100 : null, byCurrency: toRows(weekByCurrency), open: weekOpen } });
   }
 
   return {
@@ -299,6 +325,7 @@ export function buildCombinedCalendarGrid(
     to: gridEnd,
     weeks,
     monthTotal: {
+      open: monthOpen,
       trades: monthTrades,
       wins: monthWins,
       losses: monthLosses,
@@ -319,6 +346,7 @@ export async function loadCombinedCalendarMonth(year: number, month: number, fil
     loadTradeFacts({
       from: gridStart,
       to: gridEnd,
+      includeAll: true,
       accountIds: filter.accountId ? [filter.accountId] : undefined,
       firmId: filter.firmId,
       phaseId: filter.phaseId,
@@ -332,7 +360,7 @@ export async function loadCombinedCalendarMonth(year: number, month: number, fil
   const eligible = facts.filter((t): t is JournalTradeFact & { net: number } => isEligible(t));
   const journalDates = new Set(journalRows.map((r) => r.journalDate));
   const settings = await loadJournalSettings();
-  return buildCombinedCalendarGrid(year, month, eligible, journalDates, { breakevenR: settings.breakevenR, breakevenAmount: settings.breakevenAmount });
+  return buildCombinedCalendarGrid(year, month, eligible, journalDates, { breakevenR: settings.breakevenR, breakevenAmount: settings.breakevenAmount }, openByDate(facts));
 }
 
 export type CombinedDayDetail = {
