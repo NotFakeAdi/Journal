@@ -1,0 +1,492 @@
+import { describe, expect, it } from "vitest";
+import type { CalcIssue } from "@/lib/journal/calc/common";
+import { resolvePosition } from "@/lib/journal/calc/fills";
+import { checkTradeTimes, cryptoTradeInputSchema, forexTradeInputSchema } from "@/lib/journal/trade-input";
+import {
+  formatPlaces,
+  issueKeyForServerField,
+  parseTradeSuggestion,
+  parseTypedNumber,
+  tradeIssueLabel,
+  validateTrade,
+  validateTradeFilters,
+  type TradeValidationContext,
+  type TradeValidationValues,
+} from "@/lib/journal/trade-validation";
+
+/* --------------------------------- setup --------------------------------- */
+
+const at = (y: number, m: number, d: number, h = 0, min = 0) => new Date(y, m - 1, d, h, min).toISOString();
+const NOW = new Date(2026, 2, 20, 18, 0).getTime();
+
+const EURUSD = { symbol: "EURUSD", marketType: "forex", pricePrecision: 5, quantityPrecision: 2, minQuantity: 0.01, quantityUnit: "lots" };
+const BTC_SPOT = { symbol: "BTCUSDT", marketType: "spot", pricePrecision: 2, quantityPrecision: 4, minQuantity: null, quantityUnit: "coins" };
+
+function values(patch: Partial<TradeValidationValues> = {}): TradeValidationValues {
+  return {
+    accountId: "a",
+    instrumentId: "i",
+    direction: "long",
+    status: "closed",
+    tradeDate: "",
+    openedAt: at(2026, 3, 20, 9, 30),
+    closedAt: at(2026, 3, 20, 11, 0),
+    entryPrice: "1.085",
+    exitPrice: "1.0875",
+    stopLoss: "1.083",
+    takeProfit: "1.09",
+    quantity: "1",
+    riskBasis: "stop_loss",
+    manualRisk: "",
+    balanceAtEntry: "",
+    commission: "7",
+    otherCosts: "",
+    pnlSource: "calculated",
+    manualGross: "",
+    executionRating: "",
+    disciplineRating: "",
+    mae: "",
+    mfe: "",
+    swap: "",
+    quoteToAccountRate: "",
+    contractSize: "",
+    leverage: "",
+    liquidationPrice: "",
+    fees: "",
+    makerFees: "",
+    takerFees: "",
+    funding: "",
+    settlementToAccountRate: "",
+    fills: [],
+    media: [],
+    ...patch,
+  };
+}
+
+/** The position exactly as the form's preview computes it (calc/fills.ts). */
+function positionOf(v: TradeValidationValues, quantityPrecision = 2) {
+  return resolvePosition({
+    status: v.status,
+    entry: Number(v.entryPrice) || 0,
+    exit: v.status === "open" ? null : Number(v.exitPrice) || null,
+    quantity: Number(v.quantity) || 0,
+    fills: v.fills.filter((f) => f.price && f.quantity && f.executedAt).map((f) => ({ side: f.side, price: Number(f.price), quantity: Number(f.quantity), fee: Number(f.fee) || 0 })),
+    quantityPrecision,
+  });
+}
+
+function check(patch: Partial<TradeValidationValues> = {}, ctx: Partial<TradeValidationContext> = {}) {
+  const v = values(patch);
+  const instrument = ctx.instrument === undefined ? EURUSD : ctx.instrument;
+  const position = positionOf(v, instrument?.quantityPrecision);
+  return validateTrade(v, { assetClass: "forex", instrument, accountCurrency: "USD", position, calcIssues: position.issues, now: NOW, ...ctx });
+}
+
+const fill = (side: "entry" | "exit", price: string, quantity: string, executedAt = at(2026, 3, 20, 10), fee = "0") => ({ side, price, quantity, executedAt, fee });
+
+/* -------------------------------- numbers -------------------------------- */
+
+describe("typed numbers", () => {
+  it("accepts plain numbers", () => {
+    expect(parseTypedNumber("1.085", { label: "x" })).toEqual({ value: 1.085 });
+    expect(parseTypedNumber("-3.5", { label: "x" })).toEqual({ value: -3.5 });
+    expect(parseTypedNumber("", { label: "x" })).toBeNull();
+  });
+  it("suggests the number without currency signs or thousands separators", () => {
+    const r = parseTypedNumber("$1,250.50", { label: "x" });
+    expect(r && "issue" in r && r.issue.suggestion?.value).toBe("1250.50");
+  });
+  it("reads a lone comma as a decimal comma in a price and a thousands separator in an amount", () => {
+    const price = parseTypedNumber("1,085", { label: "x", kind: "price" });
+    expect(price && "issue" in price && price.issue.suggestion?.value).toBe("1.085");
+    const amount = parseTypedNumber("1,000", { label: "x" });
+    expect(amount && "issue" in amount && amount.issue.suggestion?.value).toBe("1000");
+    const decimal = parseTypedNumber("7,5", { label: "x" });
+    expect(decimal && "issue" in decimal && decimal.issue.suggestion?.value).toBe("7.5");
+  });
+  it("names what isn't a number", () => {
+    const r = parseTypedNumber("abc", { label: "entry price", example: "1.085" });
+    expect(r && "issue" in r && r.issue.message).toMatch(/“abc” isn't a number.*entry price.*1\.085/);
+  });
+  it("formats to the instrument's places without float noise", () => {
+    expect(formatPlaces(1.0850049, 5)).toBe("1.085");
+    expect(formatPlaces(0.1 + 0.2, 2)).toBe("0.3");
+    expect(formatPlaces(64250, 2)).toBe("64250");
+  });
+});
+
+/* -------------------------------- a clean trade -------------------------------- */
+
+describe("validateTrade", () => {
+  it("finds nothing wrong with a sensible EURUSD long", () => {
+    expect(check()).toEqual({});
+  });
+
+  it("asks for an account and an instrument", () => {
+    const r = check({ accountId: "", instrumentId: "" });
+    expect(r.accountId?.message).toMatch(/account/);
+    expect(r.instrumentId?.message).toMatch(/pair/);
+  });
+
+  /* ------------------------------ prices ------------------------------ */
+  describe("prices", () => {
+    it("requires an entry price", () => {
+      expect(check({ entryPrice: "" }).entryPrice?.message).toMatch(/Enter the entry price/);
+    });
+    it("needs prices above zero and suggests the positive value", () => {
+      const r = check({ entryPrice: "-1.085" });
+      expect(r.entryPrice?.message).toMatch(/greater than 0/);
+      expect(r.entryPrice?.suggestion?.value).toBe("1.085");
+      expect(check({ takeProfit: "0" }).takeProfit?.message).toMatch(/greater than 0/);
+    });
+    it("rounds to the instrument's price precision", () => {
+      const r = check({ entryPrice: "1.0850049" });
+      expect(r.entryPrice?.message).toMatch(/EURUSD prices use 5 decimal places/);
+      expect(r.entryPrice?.suggestion).toEqual({ label: "Use 1.085", value: "1.085" });
+      expect(check({ exitPrice: "1.087512" }).exitPrice?.suggestion?.value).toBe("1.08751");
+      expect(check({ stopLoss: "1.0830001" }).stopLoss?.suggestion?.value).toBe("1.083");
+    });
+    it("suggests a dot for a decimal comma", () => {
+      expect(check({ entryPrice: "1,085" }).entryPrice?.suggestion?.value).toBe("1.085");
+    });
+  });
+
+  /* ------------------------------ stop ------------------------------ */
+  describe("stop", () => {
+    it("a long's stop above the entry: suggests the mirrored stop", () => {
+      const r = check({ stopLoss: "1.087", takeProfit: "" });
+      expect(r.stopLoss?.message).toMatch(/A long's stop must be below the entry \(1\.085\)/);
+      expect(r.stopLoss?.message).toMatch(/did you mean this as a short/);
+      expect(r.stopLoss?.suggestion).toEqual({ label: "Use 1.083", value: "1.083" });
+    });
+    it("stop and target both on the other side: suggests switching to a short", () => {
+      const r = check({ stopLoss: "1.087", takeProfit: "1.08" });
+      expect(r.stopLoss?.message).toMatch(/did you mean this as a short\?/);
+      expect(r.stopLoss?.suggestion).toEqual({ label: "Make it a short", value: "direction:short" });
+      expect(r.takeProfit?.severity).toBe("warning");
+    });
+    it("a short's stop below the entry", () => {
+      const r = check({ direction: "short", exitPrice: "1.083", stopLoss: "1.084", takeProfit: "" });
+      expect(r.stopLoss?.message).toMatch(/A short's stop must be above the entry/);
+      expect(r.stopLoss?.suggestion?.value).toBe("1.086");
+    });
+    it("a stop equal to the entry", () => {
+      expect(check({ stopLoss: "1.085" }).stopLoss?.message).toMatch(/can't equal the entry/);
+    });
+    it("never suggests a short on a spot market", () => {
+      const r = check(
+        { entryPrice: "60000", exitPrice: "61000", stopLoss: "70000", takeProfit: "50000", quantity: "0.1" },
+        { assetClass: "crypto", instrument: BTC_SPOT },
+      );
+      expect(r.stopLoss?.suggestion?.value).toBe("50000");
+      expect(r.stopLoss?.message).not.toMatch(/short\?/);
+    });
+    it("checks against the fills' average entry when there are entry fills", () => {
+      const r = check({ entryPrice: "", stopLoss: "1.0855", fills: [fill("entry", "1.086", "1"), fill("exit", "1.088", "1", at(2026, 3, 20, 10, 30))] });
+      expect(r.stopLoss).toBeUndefined();
+    });
+  });
+
+  /* ------------------------------ target ------------------------------ */
+  describe("target", () => {
+    it("a target on the losing side is a warning with the mirrored value", () => {
+      const r = check({ takeProfit: "1.08" });
+      expect(r.takeProfit?.severity).toBe("warning");
+      expect(r.takeProfit?.message).toMatch(/losing side/);
+      expect(r.takeProfit?.suggestion?.value).toBe("1.09");
+    });
+    it("a target equal to the entry", () => {
+      expect(check({ takeProfit: "1.085" }).takeProfit?.message).toMatch(/reward is zero/);
+    });
+  });
+
+  /* ------------------------------ size ------------------------------ */
+  describe("size", () => {
+    it("requires a positive lot size", () => {
+      expect(check({ quantity: "" }).quantity?.message).toMatch(/Enter the lot size/);
+      expect(check({ quantity: "0" }).quantity?.message).toMatch(/greater than 0/);
+    });
+    it("rounds to the quantity precision", () => {
+      const r = check({ quantity: "0.123" });
+      expect(r.quantity?.message).toMatch(/2 decimal places/);
+      expect(r.quantity?.suggestion?.value).toBe("0.12");
+    });
+    it("enforces the instrument's minimum", () => {
+      const r = check({ quantity: "0.5" }, { instrument: { ...EURUSD, minQuantity: 1 } });
+      expect(r.quantity?.message).toMatch(/smallest EURUSD size is 1 lots/);
+      expect(r.quantity?.suggestion?.value).toBe("1");
+    });
+    it("warns when the size differs from the entry fills and suggests their total", () => {
+      const r = check({ quantity: "2", fills: [fill("entry", "1.085", "0.5"), fill("entry", "1.086", "0.5"), fill("exit", "1.088", "1", at(2026, 3, 20, 10, 30))] });
+      expect(r.quantity?.severity).toBe("warning");
+      expect(r.quantity?.suggestion?.value).toBe("1");
+    });
+    it("a blank size is fine when entry fills set it", () => {
+      const r = check({ quantity: "", entryPrice: "", fills: [fill("entry", "1.085", "1"), fill("exit", "1.088", "1", at(2026, 3, 20, 10, 30))] });
+      expect(r.quantity?.severity).toBe("warning");
+      expect(r.entryPrice?.severity).toBe("warning");
+      expect(r.entryPrice?.suggestion?.value).toBe("1.085");
+    });
+  });
+
+  /* ------------------------------ times ------------------------------ */
+  describe("times", () => {
+    it("requires the open time, and the close time for a closed trade", () => {
+      expect(check({ openedAt: "" }).openedAt?.message).toMatch(/when the trade was opened/);
+      expect(check({ closedAt: "" }).closedAt?.message).toMatch(/when the trade was closed/);
+      expect(check({ status: "open", closedAt: "", exitPrice: "" }).closedAt).toBeUndefined();
+    });
+    it("close before open: suggests the same clock time on the open day", () => {
+      const r = check({ openedAt: at(2026, 3, 20, 9, 30), closedAt: at(2026, 3, 19, 11, 0) });
+      expect(r.closedAt?.message).toMatch(/can't be before the open time/);
+      expect(r.closedAt?.suggestion?.value).toBe(at(2026, 3, 20, 11, 0));
+    });
+    it("close equal to open is allowed (a scalp within the minute)", () => {
+      expect(check({ closedAt: at(2026, 3, 20, 9, 30) }).closedAt).toBeUndefined();
+    });
+    it("a future time is a warning; a likely day/month swap is suggested", () => {
+      const r = check({ openedAt: at(2026, 12, 3, 9, 0), closedAt: at(2026, 12, 3, 10, 0) });
+      expect(r.openedAt?.severity).toBe("warning");
+      expect(r.openedAt?.suggestion?.value).toBe(at(2026, 3, 12, 9, 0));
+      const later = check({ closedAt: at(2026, 3, 25, 10, 0) });
+      expect(later.closedAt?.message).toMatch(/in the future/);
+      expect(later.closedAt?.suggestion?.label).toBe("Use now");
+    });
+    it("skips the future check before the clock is known", () => {
+      expect(check({ closedAt: at(2030, 3, 25, 10, 0) }, { now: 0 }).closedAt).toBeUndefined();
+    });
+    it("a future trade date is a warning", () => {
+      expect(check({ tradeDate: "2026-04-01" }).tradeDate?.suggestion?.value).toBe("2026-03-20");
+    });
+  });
+
+  /* ------------------------------ status ------------------------------ */
+  describe("status", () => {
+    it("a closed trade needs an exit price…", () => {
+      expect(check({ exitPrice: "" }).exitPrice?.message).toMatch(/needs an exit price/);
+    });
+    it("…or exit fills that add up to the position", () => {
+      expect(check({ exitPrice: "", fills: [fill("entry", "1.085", "1"), fill("exit", "1.088", "1", at(2026, 3, 20, 10, 30))] }).exitPrice).toBeUndefined();
+      const partial = check({ exitPrice: "", fills: [fill("entry", "1.085", "1"), fill("exit", "1.088", "0.5", at(2026, 3, 20, 10, 30))] });
+      expect(partial.exitPrice?.message).toMatch(/exit fills that add up/);
+    });
+    it("…or the broker's P&L", () => {
+      expect(check({ exitPrice: "", pnlSource: "manual_net", manualGross: "-42.5" }).exitPrice).toBeUndefined();
+      expect(check({ exitPrice: "", pnlSource: "manual_net", manualGross: "" }).manualGross?.severity).toBe("warning");
+    });
+    it("an open or cancelled trade needs no exit", () => {
+      expect(check({ status: "open", exitPrice: "", closedAt: "" })).toEqual({});
+      expect(check({ status: "cancelled", exitPrice: "" }).exitPrice).toBeUndefined();
+    });
+    it("a spot short is an error, suggesting a long", () => {
+      const r = check({ direction: "short", entryPrice: "60000", exitPrice: "59000", stopLoss: "", takeProfit: "", quantity: "0.1" }, { assetClass: "crypto", instrument: BTC_SPOT });
+      expect(r.direction?.message).toMatch(/spot market/);
+      expect(r.direction?.suggestion?.value).toBe("long");
+    });
+  });
+
+  /* ------------------------------ costs ------------------------------ */
+  describe("costs", () => {
+    it("commission and other costs can't be negative; the positive value is suggested", () => {
+      const r = check({ commission: "-7", otherCosts: "-2.5" });
+      expect(r.commission?.severity ?? "error").toBe("error");
+      expect(r.commission?.suggestion?.value).toBe("7");
+      expect(r.otherCosts?.suggestion?.value).toBe("2.5");
+    });
+    it("swap and funding may be negative", () => {
+      expect(check({ swap: "-1.2" }).swap).toBeUndefined();
+      expect(check({ funding: "-3.1", entryPrice: "60000", exitPrice: "61000", stopLoss: "", takeProfit: "", quantity: "0.1" }, { assetClass: "crypto", instrument: { ...BTC_SPOT, marketType: "perpetual" } }).funding).toBeUndefined();
+    });
+    it("a negative crypto fee is a warning (a rebate)", () => {
+      const r = check({ makerFees: "-0.4", entryPrice: "60000", exitPrice: "61000", stopLoss: "", takeProfit: "", quantity: "0.1" }, { assetClass: "crypto", instrument: { ...BTC_SPOT, marketType: "perpetual" } });
+      expect(r.makerFees?.severity).toBe("warning");
+      expect(r.makerFees?.message).toMatch(/rebate/);
+    });
+    it("a cost that isn't a number", () => {
+      expect(check({ commission: "seven" }).commission?.message).toMatch(/isn't a number/);
+    });
+  });
+
+  /* ------------------------------ rates ------------------------------ */
+  describe("currency rate", () => {
+    const need = { from: "GBP", to: "USD", why: "EURGBP is priced in GBP, but this account is in USD." };
+    const blocking: CalcIssue = { field: "quoteToAccountRate", message: "A GBP→USD rate is needed, or enter the broker's P&L." };
+    it("explains why the rate is needed and what to enter", () => {
+      const r = check({}, { rates: { quoteToAccountRate: need }, calcIssues: [blocking] });
+      expect(r.quoteToAccountRate?.severity ?? "error").toBe("error");
+      expect(r.quoteToAccountRate?.message).toMatch(/priced in GBP.*how many USD one GBP was worth when the trade closed.*never fetched or guessed/);
+    });
+    it("is a warning when it only leaves risk and R empty (open trade)", () => {
+      const info: CalcIssue = { field: "quoteToAccountRate", message: "Risk and R stay empty…", severity: "info" };
+      const r = check({ status: "open", exitPrice: "", closedAt: "" }, { rates: { quoteToAccountRate: need }, calcIssues: [info] });
+      expect(r.quoteToAccountRate?.severity).toBe("warning");
+    });
+    it("is not required for a cancelled trade", () => {
+      expect(check({ status: "cancelled" }, { rates: { quoteToAccountRate: need }, calcIssues: [blocking] }).quoteToAccountRate).toBeUndefined();
+    });
+    it("a typed rate must be a positive number", () => {
+      expect(check({ quoteToAccountRate: "0" }, { rates: { quoteToAccountRate: need } }).quoteToAccountRate?.message).toMatch(/greater than 0/);
+    });
+  });
+
+  /* ------------------------------ risk, ratings ------------------------------ */
+  describe("risk and ratings", () => {
+    it("risk and balance can't be negative", () => {
+      expect(check({ balanceAtEntry: "-100" }).balanceAtEntry?.suggestion?.value).toBe("100");
+      expect(check({ riskBasis: "manual", manualRisk: "-50" }).manualRisk?.message).toMatch(/can't be negative/);
+      expect(check({ riskBasis: "manual", manualRisk: "" }).manualRisk?.severity).toBe("warning");
+      expect(check({ balanceAtEntry: "0" }).balanceAtEntry).toBeUndefined();
+    });
+    it("ratings are 1 to 5", () => {
+      const r = check({ executionRating: "7", disciplineRating: "0" });
+      expect(r.executionRating?.suggestion?.value).toBe("5");
+      expect(r.disciplineRating?.suggestion?.value).toBe("1");
+      expect(check({ executionRating: "3" }).executionRating).toBeUndefined();
+    });
+    it("MAE and MFE must be numbers", () => {
+      expect(check({ mae: "lots" }).mae?.message).toMatch(/isn't a number/);
+      expect(check({ mfe: "$400" }).mfe?.suggestion?.value).toBe("400");
+    });
+  });
+
+  /* ------------------------------ fills ------------------------------ */
+  describe("fills", () => {
+    it("an empty row: fill it in or remove it", () => {
+      expect(check({ fills: [{ side: "entry", price: "", quantity: "", executedAt: "", fee: "0" }] })["fill.0.price"]?.message).toMatch(/empty/);
+    });
+    it("each row needs a time, a positive price and quantity", () => {
+      const r = check({ fills: [{ side: "entry", price: "-1", quantity: "0", executedAt: "", fee: "x" }] });
+      expect(r["fill.0.executedAt"]?.message).toMatch(/when fill 1 happened/);
+      expect(r["fill.0.price"]?.message).toMatch(/greater than 0/);
+      expect(r["fill.0.quantity"]?.message).toMatch(/greater than 0/);
+      expect(r["fill.0.fee"]?.message).toMatch(/isn't a number/);
+    });
+    it("rounds a fill to the instrument's precision", () => {
+      expect(check({ fills: [fill("entry", "1.0850001", "1.001")] })["fill.0.price"]?.suggestion?.value).toBe("1.085");
+    });
+    it("exit fills short of the entries: shows the difference and offers the missing exit", () => {
+      const r = check({ fills: [fill("entry", "1.085", "1"), fill("exit", "1.088", "0.6", at(2026, 3, 20, 10, 30))] });
+      expect(r.fills?.message).toMatch(/Exit fills total 0\.6 but the position is 1: 0\.4 is still to exit/);
+      expect(r.fills?.suggestion).toEqual({ label: "Add an exit fill of 0.4", value: "add-exit:0.4" });
+    });
+    it("exit fills beyond the entries", () => {
+      expect(check({ fills: [fill("entry", "1.085", "1"), fill("exit", "1.088", "1.5", at(2026, 3, 20, 10, 30))] }).fills?.message).toMatch(/0\.5 more than the position/);
+    });
+    it("an open trade whose exits cover everything: suggests closing it", () => {
+      const r = check({ status: "open", exitPrice: "", closedAt: "", fills: [fill("entry", "1.085", "1"), fill("exit", "1.088", "1", at(2026, 3, 20, 10, 30))] });
+      expect(r.fills?.suggestion?.value).toBe("status:closed");
+    });
+    it("a fill outside the trade's times is a warning", () => {
+      const r = check({ fills: [fill("entry", "1.085", "1", at(2026, 3, 20, 8, 0)), fill("exit", "1.088", "1", at(2026, 3, 20, 12, 0))] });
+      expect(r["fill.0.executedAt"]?.message).toMatch(/before the trade's open time/);
+      expect(r["fill.1.executedAt"]?.message).toMatch(/after the trade's close time/);
+    });
+  });
+
+  /* ------------------------------ engine issues ------------------------------ */
+  describe("engine issues", () => {
+    it("appear on their field: blocking as errors, info as warnings", () => {
+      const r = check({}, { calcIssues: [{ field: "fees", message: "Enter a BTC→USD rate…" }, { field: "contractSize", message: "Size note", severity: "info" }] });
+      expect(r.fees?.message).toBe("Enter a BTC→USD rate…");
+      expect(r.contractSize?.severity).toBe("warning");
+    });
+    it("never override the field's own, more specific check", () => {
+      const r = check({ stopLoss: "1.087", takeProfit: "" }, { calcIssues: [{ field: "stopLoss", message: "A long's stop must be below the entry." }] });
+      expect(r.stopLoss?.suggestion?.value).toBe("1.083");
+    });
+    it("valuation issues don't block a cancelled trade", () => {
+      expect(check({ status: "cancelled" }, { calcIssues: [{ field: "fees", message: "rate" }] }).fees).toBeUndefined();
+    });
+    it("an issue for a field with no input goes to the summary", () => {
+      expect(check({}, { calcIssues: [{ field: "somethingElse", message: "x" }] }).calc?.message).toBe("x");
+    });
+  });
+
+  /* ------------------------------ screenshots ------------------------------ */
+  describe("screenshots", () => {
+    it("checks the kind and the caption", () => {
+      const r = check({ media: [{ kind: "chart", caption: "x".repeat(205) }, { kind: "entry", caption: "   " }] });
+      expect(r["media.0.kind"]?.suggestion?.value).toBe("other");
+      expect(r["media.0.caption"]?.suggestion?.value).toHaveLength(200);
+      expect(r["media.1.caption"]?.severity).toBe("warning");
+      expect(check({ media: [{ kind: "entry", caption: "Break of structure" }] })).toEqual({});
+    });
+  });
+});
+
+/* -------------------------------- helpers -------------------------------- */
+
+describe("suggestion actions and server fields", () => {
+  it("parses action suggestions", () => {
+    expect(parseTradeSuggestion("direction:short")).toEqual({ kind: "direction", value: "short" });
+    expect(parseTradeSuggestion("add-exit:0.4")).toEqual({ kind: "addExitFill", quantity: "0.4" });
+    expect(parseTradeSuggestion("status:closed")).toEqual({ kind: "status", value: "closed" });
+    expect(parseTradeSuggestion("swap-dates")).toEqual({ kind: "swapDates" });
+    expect(parseTradeSuggestion("1.083")).toBeNull();
+  });
+  it("maps a server error's path to the form's input", () => {
+    expect(issueKeyForServerField("fills.2.price")).toBe("fill.2.price");
+    expect(issueKeyForServerField("fills")).toBe("fills");
+    expect(issueKeyForServerField("media.1.caption")).toBe("media.1.caption");
+    expect(issueKeyForServerField("stopLoss")).toBe("stopLoss");
+    expect(issueKeyForServerField("nothing")).toBeNull();
+    expect(issueKeyForServerField(undefined)).toBeNull();
+  });
+  it("labels row fields for the summary", () => {
+    expect(tradeIssueLabel("fill.0.price")).toBe("Fill 1 price");
+    expect(tradeIssueLabel("media.2.caption")).toBe("Screenshot 3 caption");
+    expect(tradeIssueLabel("stopLoss")).toBe("Stop loss");
+  });
+});
+
+describe("trade list filters", () => {
+  it("an end date before the start: offers to swap", () => {
+    const r = validateTradeFilters({ from: "2026-03-20", to: "2026-03-01" }, "2026-03-25");
+    expect(r.to?.message).toMatch(/before the start date/);
+    expect(r.to?.suggestion?.value).toBe("swap-dates");
+  });
+  it("a start date in the future is a warning", () => {
+    const r = validateTradeFilters({ from: "2026-04-01", to: "" }, "2026-03-25");
+    expect(r.from?.severity).toBe("warning");
+    expect(r.from?.suggestion?.value).toBe("2026-03-25");
+  });
+  it("rejects impossible dates and accepts a normal range", () => {
+    expect(validateTradeFilters({ from: "2026-02-30", to: "" }, "").from?.message).toMatch(/real date/);
+    expect(validateTradeFilters({ from: "2026-03-01", to: "2026-03-20" }, "2026-03-25")).toEqual({});
+  });
+});
+
+/* ------------------------------ server messages ------------------------------ */
+
+describe("server checks", () => {
+  const base = { status: "closed", openedAt: "2026-03-20T09:00:00Z", closedAt: "2026-03-20T10:00:00Z", pnlSource: "calculated" };
+  it("accepts exit fills in place of an exit price", () => {
+    expect(checkTradeTimes({ ...base, exitPrice: null, fills: [{ side: "entry" }, { side: "exit" }] })).toEqual([]);
+    expect(checkTradeTimes({ ...base, exitPrice: null })[0]).toMatchObject({ field: "exitPrice", message: expect.stringMatching(/^Exit price: .*greater than 0/) });
+  });
+  it("names the field in every message", () => {
+    expect(checkTradeTimes({ ...base, exitPrice: 1.1, closedAt: "2026-03-20T08:00:00Z" })[0].message).toMatch(/^Closed: /);
+    expect(checkTradeTimes({ ...base, exitPrice: 1.1, openedAt: "nope" })[0].message).toMatch(/^Opened: /);
+    expect(checkTradeTimes({ ...base, status: "open", exitPrice: 1.1 })[0].message).toMatch(/^Exit price: /);
+  });
+  it("schema messages name the field and the expected value", () => {
+    const input = {
+      accountId: "00000000-0000-4000-8000-000000000000",
+      direction: "long",
+      openedAt: "2026-03-20T09:00:00Z",
+      entryPrice: 0,
+      quantity: 1,
+    };
+    const r = forexTradeInputSchema.safeParse(input);
+    expect(r.success).toBe(false);
+    expect(r.error?.issues[0]).toMatchObject({ path: ["entryPrice"], message: expect.stringMatching(/entry price must be greater than 0, e\.g\./) });
+    const neg = forexTradeInputSchema.safeParse({ ...input, entryPrice: 1.08, commission: -7 });
+    expect(neg.error?.issues[0].message).toMatch(/commission can't be negative/);
+    const fills = forexTradeInputSchema.safeParse({ ...input, entryPrice: 1.08, fills: [{ side: "exit", executedAt: "2026-03-20T10:00:00Z", price: 0, quantity: 1 }] });
+    expect(fills.error?.issues[0]).toMatchObject({ path: ["fills", 0, "price"], message: expect.stringMatching(/fill price must be greater than 0/) });
+    const crypto = cryptoTradeInputSchema.safeParse({ ...input, entryPrice: 1, instrumentId: "x" });
+    expect(crypto.error?.issues[0].message).toMatch(/Choose the instrument/);
+    const rating = forexTradeInputSchema.safeParse({ ...input, entryPrice: 1.08, executionRating: 6 });
+    expect(rating.error?.issues[0].message).toMatch(/execution rating must be from 1 to 5/);
+  });
+});

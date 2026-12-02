@@ -3,10 +3,12 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useTransition, type ReactNode } from "react";
+import { ErrorSummary, useLiveIssues } from "@/components/ui/field-issues";
 import { Badge, Button, ConfirmDialog, Notice, buttonClass } from "@/components/ui/ui";
 import { deleteReviewAction, markReviewCompleteAction, reopenReviewAction, saveReflectionAction } from "@/lib/journal/actions/reviews";
 import type { PeriodStatus } from "@/lib/journal/reports";
 import type { ReviewKind, ReviewScope } from "@/lib/journal/constants";
+import { charCountInfo, checkReviewSection, completionUnavailableMessage, REVIEW_SECTION_LIMIT, type FieldIssue } from "@/lib/journal/writing-validation";
 import { listHref } from "./format";
 
 type SaveState = { kind: "idle" } | { kind: "dirty" } | { kind: "saving" } | { kind: "saved"; at: string } | { kind: "error"; message: string };
@@ -48,15 +50,20 @@ export function ReviewWorkspace({
   const [busy, startBusy] = useTransition();
   const [actionError, setActionError] = useState<string | null>(null);
   const inFlight = useRef<Promise<boolean> | null>(null);
-  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const valuesRef = useRef(values);
 
   const locked = review.completedAt !== null;
   const isDirty = useCallback(() => sections.some(([k]) => (valuesRef.current[k] ?? "") !== (saved.current[k] ?? "")), [sections]);
 
+  const labels = Object.fromEntries(sections) as Record<string, string>;
+  const sectionIssues: Partial<Record<string, FieldIssue>> = {};
+  for (const [key, label] of sections) {
+    const issue = checkReviewSection(values[key] ?? "", label);
+    if (issue) sectionIssues[key] = issue;
+  }
+  const live = useLiveIssues(sectionIssues);
+
   const save = useCallback(async (): Promise<boolean> => {
-    if (timer.current) clearTimeout(timer.current);
-    timer.current = null;
     if (inFlight.current) await inFlight.current;
     if (!isDirty()) return true;
     const snapshot = { ...valuesRef.current };
@@ -81,16 +88,24 @@ export function ReviewWorkspace({
   }, [isDirty, review.kind, review.scope, review.periodStart, sections]);
 
   function change(key: string, value: string) {
-    valuesRef.current = { ...valuesRef.current, [key]: value };
-    setValues(valuesRef.current);
+    setValues((v) => ({ ...v, [key]: value }));
     setState({ kind: "dirty" });
-    if (timer.current) clearTimeout(timer.current);
-    timer.current = setTimeout(() => void save(), AUTOSAVE_MS);
   }
 
-  useEffect(() => () => {
-    if (timer.current) clearTimeout(timer.current);
-  }, []);
+  // Keeps valuesRef (read by save()/isDirty() for the latest typed text without
+  // re-creating those callbacks on every keystroke) in sync from an effect, never
+  // from a value — such as the onApply passed to the live-validation helpers —
+  // that could run during render.
+  useEffect(() => {
+    valuesRef.current = values;
+  }, [values]);
+
+  // Autosaves a short pause after the last edit. Scheduled from an effect too, for the same reason.
+  useEffect(() => {
+    if (state.kind !== "dirty") return;
+    const t = setTimeout(() => void save(), AUTOSAVE_MS);
+    return () => clearTimeout(t);
+  }, [values, state.kind, save]);
 
   // Unsaved-change guard: reload/close, and in-app link clicks.
   useEffect(() => {
@@ -140,6 +155,8 @@ export function ReviewWorkspace({
 
   function complete() {
     setActionError(null);
+    // Reveals every over-limit section; doesn't block on its own (saving still runs the real check).
+    live.submit();
     startBusy(async () => {
       if (!(await save())) return;
       const res = await markReviewCompleteAction(review.id);
@@ -208,7 +225,11 @@ export function ReviewWorkspace({
         </h2>
         <div className="flex items-center gap-3">
           {saveLine}
-          {!locked ? (
+          {state.kind === "error" ? (
+            <Button size="sm" variant="secondary" onClick={() => void save()}>
+              Retry
+            </Button>
+          ) : !locked ? (
             <Button size="sm" variant="primary" onClick={() => void save()} loading={state.kind === "saving"} disabled={state.kind === "idle" || state.kind === "saved"}>
               Save
             </Button>
@@ -217,15 +238,23 @@ export function ReviewWorkspace({
       </div>
       <p className="mt-1 text-[0.8125rem] text-muted">Your own words. Saved automatically after a short pause, or with Save (Ctrl+S).</p>
       <div className="mt-6 space-y-7">
-        {sections.map(([key, label]) => (
-          <div key={key} className="space-y-2">
-            <label htmlFor={`reflection-${key}`} className="block text-[0.9375rem] font-semibold text-ink">
-              {label}
-            </label>
-            <GrowingTextarea id={`reflection-${key}`} value={values[key] ?? ""} readOnly={locked} onChange={(v) => change(key, v)} />
-          </div>
-        ))}
+        {sections.map(([key, label]) => {
+          const count = charCountInfo(values[key] ?? "", REVIEW_SECTION_LIMIT);
+          return (
+            <div key={key} className="space-y-2">
+              <div className="flex items-baseline justify-between gap-4">
+                <label htmlFor={`reflection-${key}`} className="block text-[0.9375rem] font-semibold text-ink">
+                  {label}
+                </label>
+                {count ? <span className={`meta normal-case ${count.over > 0 ? "text-error" : "text-muted"}`}>{count.count.toLocaleString()} / {count.limit.toLocaleString()}</span> : null}
+              </div>
+              <GrowingTextarea id={`reflection-${key}`} value={values[key] ?? ""} readOnly={locked} onChange={(v) => change(key, v)} {...live.inputProps(key)} />
+              {live.message(key, (v) => change(key, v))}
+            </div>
+          );
+        })}
       </div>
+      {!locked ? <ErrorSummary issues={live.visible} labels={labels} fieldId={(k) => `reflection-${k}`} /> : null}
     </section>
   );
 
@@ -268,7 +297,7 @@ export function ReviewWorkspace({
             onClick={complete}
             loading={busy}
             disabled={!canComplete}
-            title={canComplete ? undefined : `Can be marked complete from ${endsOn}, after the period ends.`}
+            title={canComplete ? undefined : completionUnavailableMessage(endsOn)}
           >
             Mark complete
           </Button>
@@ -277,7 +306,7 @@ export function ReviewWorkspace({
           Delete
         </Button>
       </div>
-      {!locked && !canComplete ? <p className="meta -mt-6 normal-case tracking-normal text-muted">Mark complete becomes available on {endsOn}, once the period has ended.</p> : null}
+      {!locked && !canComplete ? <Notice tone="warning">{completionUnavailableMessage(endsOn)}</Notice> : null}
       {actionError ? <Notice tone="error">{actionError}</Notice> : null}
 
       <section aria-labelledby="report-title" className="space-y-4">
@@ -305,7 +334,25 @@ export function ReviewWorkspace({
   );
 }
 
-function GrowingTextarea({ id, value, readOnly, onChange }: { id: string; value: string; readOnly: boolean; onChange: (v: string) => void }) {
+function GrowingTextarea({
+  id,
+  value,
+  readOnly,
+  onChange,
+  onBlur,
+  onInput,
+  "aria-invalid": ariaInvalid,
+  "data-field-state": fieldState,
+}: {
+  id: string;
+  value: string;
+  readOnly: boolean;
+  onChange: (v: string) => void;
+  onBlur?: () => void;
+  onInput?: () => void;
+  "aria-invalid"?: true;
+  "data-field-state"?: string;
+}) {
   const ref = useRef<HTMLTextAreaElement>(null);
   useLayoutEffect(() => {
     const el = ref.current;
@@ -321,7 +368,11 @@ function GrowingTextarea({ id, value, readOnly, onChange }: { id: string; value:
       readOnly={readOnly}
       rows={2}
       onChange={(e) => onChange(e.target.value)}
-      className="block w-full resize-none overflow-hidden border border-rule-soft bg-paper px-3 py-2.5 font-sans text-[0.9375rem] leading-relaxed text-ink transition-colors placeholder:text-muted/70 hover:border-muted focus:border-ink focus:outline-none read-only:bg-paper-2/40 motion-reduce:transition-none"
+      onBlur={onBlur}
+      onInput={onInput}
+      aria-invalid={ariaInvalid}
+      data-field-state={fieldState}
+      className="block w-full resize-none overflow-hidden border border-rule-soft bg-paper px-3 py-2.5 font-sans text-[0.9375rem] leading-relaxed text-ink transition-colors placeholder:text-muted/70 hover:border-muted focus:border-ink focus:outline-none read-only:bg-paper-2/40 motion-reduce:transition-none aria-invalid:border-danger"
     />
   );
 }

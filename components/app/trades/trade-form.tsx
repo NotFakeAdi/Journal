@@ -17,12 +17,26 @@ import { createMistakeTagAction } from "@/lib/journal/actions/tags";
 import { createCryptoInstrumentAction } from "@/lib/journal/actions/instruments";
 import { calculateCrypto, feeFromRate, guessCryptoPair, resolveCryptoFees, type CryptoSpec } from "@/lib/journal/calc/crypto";
 import { blockingIssues, grossFromNet, round, type CalcIssue } from "@/lib/journal/calc/common";
+import type { FieldIssue } from "@/lib/journal/account-validation";
+import {
+  fillKey,
+  issueKeyForServerField,
+  mediaKey,
+  parseTradeSuggestion,
+  tradeIssueLabel,
+  validateTrade,
+  type FillColumn,
+  type MediaColumn,
+  type TradeIssueKey,
+  type TradeIssues,
+} from "@/lib/journal/trade-validation";
 import { resolvePosition } from "@/lib/journal/calc/fills";
 import { calculateForex, forexSpecFromInstrument, needsQuoteRate } from "@/lib/journal/calc/forex";
 import { FOREX_SESSIONS, PLAN_FOLLOWED, SESSION_LABELS, TIMEFRAMES } from "@/lib/journal/constants";
 import type { TradeOptions } from "@/lib/journal/server/trade-options";
 import type { MediaItem } from "@/lib/media/service";
 import { TradeMediaEditor } from "@/components/app/media/trade-media-editor";
+import { ErrorSummary, IssueText, useLiveIssues } from "@/components/ui/field-issues";
 import { useToast } from "@/components/ui/toast";
 import { Button, ConfirmDialog, cx, Field, Input, Notice, Select, Textarea } from "@/components/ui/ui";
 import { isoToLocalInput, localInputToIso, type FillRow, type TradeFormInitial } from "./trade-form-types";
@@ -33,6 +47,18 @@ const num = (s: string): number | undefined => {
   const n = Number(s.replace(/,/g, "."));
   return s.trim() !== "" && Number.isFinite(n) ? n : undefined;
 };
+
+/** The current minute (epoch ms) once hydrated, 0 before; re-renders every 30 s so "in the future" checks stay current. */
+function useNowMinute() {
+  return useSyncExternalStore(
+    (onChange) => {
+      const t = setInterval(onChange, 30_000);
+      return () => clearInterval(t);
+    },
+    () => Math.floor(Date.now() / 60_000) * 60_000,
+    () => 0,
+  );
+}
 
 /** True once the component has hydrated (times are shown in the browser's zone only then). */
 function useHydrated() {
@@ -54,7 +80,6 @@ function signed(value: number | null | undefined, unit = "", places = 2): string
 }
 
 type SectionKey = "execution" | "strategy" | "psychology" | "screenshots" | "notes";
-type FieldError = { message: string; field?: string };
 
 const SECTION_OF_FIELD: Record<string, SectionKey> = {
   timeframe: "strategy",
@@ -74,6 +99,12 @@ const SECTION_OF_FIELD: Record<string, SectionKey> = {
   privateNotes: "notes",
   media: "screenshots",
 };
+
+/** Which collapsible section holds a field (fills sit in Execution, screenshot rows in Screenshots). */
+function sectionOf(key: string): SectionKey {
+  if (key.startsWith("media")) return "screenshots";
+  return SECTION_OF_FIELD[key] ?? "execution";
+}
 
 export function TradeForm({
   assetClass,
@@ -99,6 +130,10 @@ export function TradeForm({
   const router = useRouter();
   const toast = useToast();
   const hydrated = useHydrated();
+  const now = useNowMinute();
+  const formId = useId();
+  /** DOM id of a field's input (for the error summary and focus-on-error). */
+  const fid = (key: string) => `${formId}-${key}`;
   const formRef = useRef<HTMLDivElement>(null);
   const isEdit = !!initial.id;
 
@@ -125,7 +160,8 @@ export function TradeForm({
   const [newTag, setNewTag] = useState("");
   const [newSymbol, setNewSymbol] = useState("");
   const [addingSymbol, setAddingSymbol] = useState(false);
-  const [errors, setErrors] = useState<FieldError[]>([]);
+  /** Rejections from the server, shown on their field until it is edited. */
+  const [serverIssues, setServerIssues] = useState<TradeIssues>({});
   const [saving, startSaving] = useTransition();
   const [busy, startBusy] = useTransition();
   const [confirmDelete, setConfirmDelete] = useState(false);
@@ -136,10 +172,15 @@ export function TradeForm({
   function set<K extends keyof TradeFormInitial>(key: K, value: TradeFormInitial[K]) {
     setForm((f) => ({ ...f, [key]: value }));
     setDirty(true);
-    setErrors((es) => es.filter((e) => e.field !== key));
+    clearServerIssue(key);
   }
-
-  const errorFor = (field: string) => errors.find((e) => e.field === field)?.message ?? null;
+  function clearServerIssue(key: string) {
+    setServerIssues((prev) => {
+      const drop = (k: string) => k === key || (key === "fills" && k.startsWith("fill.")) || (key === "media" && k.startsWith("media."));
+      if (!Object.keys(prev).some(drop)) return prev;
+      return Object.fromEntries(Object.entries(prev).filter(([k]) => !drop(k))) as TradeIssues;
+    });
+  }
 
   const account = options.accounts.find((a) => a.id === form.accountId);
   const instrument = instruments.find((i) => i.id === form.instrumentId) ?? null;
@@ -253,7 +294,6 @@ export function TradeForm({
   /** Everything the preview found, fills and fees included; blocking ones stop the save (as on the server). */
   const allIssues: CalcIssue[] = [...position.issues, ...(cryptoFees?.issues ?? []), ...(result?.issues ?? [])];
   const blocking = blockingIssues(allIssues, form.status);
-  const blockingFor = (field: string) => blocking.find((i) => i.field === field)?.message;
   const estimatedEntryFee =
     cryptoSpec && instrument && !form.fees && !form.makerFees && !form.takerFees && num(form.entryPrice) && num(form.quantity)
       ? (() => {
@@ -265,47 +305,89 @@ export function TradeForm({
     assetClass === "forex" && instrument?.commissionPerLot && num(form.quantity) ? round(instrument.commissionPerLot * (num(form.quantity) as number), 2) : null;
 
   /* ------------------------------ Validation ------------------------------ */
-  function validate(): FieldError[] {
-    const out: FieldError[] = [];
-    if (!form.accountId) out.push({ field: "accountId", message: "Choose an account." });
-    if (!form.instrumentId) out.push({ field: "instrumentId", message: assetClass === "forex" ? "Choose the pair you traded." : "Choose an instrument." });
-    if (!(num(form.entryPrice)! > 0)) out.push({ field: "entryPrice", message: "Enter the entry price." });
-    if (!(num(form.quantity)! > 0)) out.push({ field: "quantity", message: assetClass === "forex" ? "Enter the lot size." : "Enter the quantity." });
-    if (!form.openedAt) out.push({ field: "openedAt", message: "Enter when the trade was opened." });
-    if (form.status === "closed") {
-      if (!form.closedAt) out.push({ field: "closedAt", message: "Enter when the trade was closed." });
-      const hasManual = form.pnlSource !== "calculated" && num(form.manualGross) !== undefined;
-      if (!(num(form.exitPrice)! > 0) && !hasManual) out.push({ field: "exitPrice", message: "A closed trade needs an exit price, or the broker's P&L." });
+  // Live, per field (lib/journal/trade-validation.ts), fed with what the preview's
+  // engine already worked out: the resolved position and every calc issue.
+  const settlementMismatch = assetClass === "crypto" && !!instrument && instrument.settlementCurrency.toUpperCase() !== accountCurrency.toUpperCase();
+  const validated = validateTrade(form, {
+    assetClass,
+    instrument: instrument
+      ? {
+          symbol: instrument.symbol,
+          marketType: instrument.marketType,
+          pricePrecision: instrument.pricePrecision,
+          quantityPrecision: instrument.quantityPrecision,
+          minQuantity: instrument.minQuantity,
+          quantityUnit: instrument.quantityUnit,
+        }
+      : null,
+    accountCurrency,
+    rates: {
+      quoteToAccountRate:
+        needsForexRate && forexSpec && instrument
+          ? {
+              from: forexSpec.quoteCurrency,
+              to: accountCurrency,
+              why: `${instrument.symbol} is priced in ${forexSpec.quoteCurrency}, but this account is in ${accountCurrency} (neither ${forexSpec.baseCurrency} nor ${forexSpec.quoteCurrency}), so its P&L has to be converted.`,
+            }
+          : null,
+      settlementToAccountRate:
+        settlementMismatch && instrument
+          ? { from: instrument.settlementCurrency, to: accountCurrency, why: `${instrument.symbol} settles in ${instrument.settlementCurrency}, but this account is in ${accountCurrency}, so its P&L has to be converted.` }
+          : null,
+    },
+    position,
+    calcIssues: allIssues,
+    now,
+  });
+  const issues: TradeIssues = { ...validated, ...serverIssues };
+  const live = useLiveIssues<TradeIssueKey>(issues);
+
+  /** Applies a suggestion: usually a value for its own field; some act elsewhere (direction, a missing exit fill). */
+  const apply = (key: TradeIssueKey) => (value: string) => {
+    const action = parseTradeSuggestion(value);
+    if (action?.kind === "direction") return set("direction", action.value);
+    if (action?.kind === "status") return set("status", action.value);
+    if (action?.kind === "addExitFill") {
+      return set("fills", [...form.fills, { side: "exit", executedAt: form.closedAt || "", price: form.exitPrice, quantity: action.quantity, fee: "0", note: "" }]);
     }
-    if (form.openedAt && form.closedAt && new Date(form.closedAt) < new Date(form.openedAt)) out.push({ field: "closedAt", message: "The close time can't be before the open time." });
-    // Every blocking calculation issue, exactly as the server refuses them (calc/common.ts blockingIssues).
-    for (const issue of blocking) if (!out.some((o) => o.field === issue.field)) out.push({ field: issue.field, message: issue.message });
-    return out;
-  }
+    const fill = key.match(/^fill\.(\d+)\.(\w+)$/);
+    if (fill) return set("fills", form.fills.map((f, i) => (i === Number(fill[1]) ? { ...f, [fill[2]]: value } : f)));
+    const media = key.match(/^media\.(\d+)\.(\w+)$/);
+    if (media) return set("media", form.media.map((m, i) => (i === Number(media[1]) ? { ...m, [media[2]]: value } : m)));
+    if (key in form) set(key as keyof TradeFormInitial, value as never);
+  };
+  /** id + red/amber/green state + touch-on-type for an input. */
+  const ip = (key: TradeIssueKey) => ({ id: fid(key), ...live.inputProps(key) });
+  /** The message slot under a field. */
+  const msg = (key: TradeIssueKey) => live.message(key, apply(key));
+  const isError = (i: FieldIssue | undefined) => !!i && (i.severity ?? "error") === "error";
 
   function focusField(field?: string) {
     if (!field) return;
-    const section = SECTION_OF_FIELD[field] ?? "execution";
-    setOpen((o) => ({ ...o, [section]: true }));
+    setOpen((o) => ({ ...o, [sectionOf(field)]: true }));
     requestAnimationFrame(() => {
-      const el = formRef.current?.querySelector<HTMLElement>(`[data-field="${field}"] input, [data-field="${field}"] select, [data-field="${field}"] textarea`);
-      el?.focus();
+      const el =
+        document.getElementById(fid(field)) ??
+        formRef.current?.querySelector<HTMLElement>(`[data-field="${field}"] input, [data-field="${field}"] select, [data-field="${field}"] textarea, [data-field="${field}"] button`);
       el?.scrollIntoView({ block: "center", behavior: "smooth" });
+      el?.focus({ preventScroll: true });
     });
   }
 
   /* -------------------------------- Submit -------------------------------- */
   function submit() {
     if (saving) return;
-    const problems = validate();
-    if (problems.length) {
-      setErrors(problems);
-      toast.show(problems.length === 1 ? problems[0].message : `${problems.length} fields need attention.`, "error");
-      focusField(problems[0].field);
+    setServerError(null);
+    const ok = live.submit();
+    // Open every section with something to look at, so the summary's links can reach it.
+    const keys = Object.keys(issues) as TradeIssueKey[];
+    if (keys.length) setOpen((o) => ({ ...o, ...Object.fromEntries(keys.map((k) => [sectionOf(k), true])) }));
+    if (!ok) {
+      const errorKeys = keys.filter((k) => isError(issues[k]));
+      toast.show(errorKeys.length === 1 ? `${tradeIssueLabel(errorKeys[0])}: ${issues[errorKeys[0]]!.message}` : `${errorKeys.length} entries need fixing before saving.`, "error");
+      focusField(errorKeys[0]);
       return;
     }
-    setErrors([]);
-    setServerError(null);
     const base = {
       accountId: form.accountId,
       phaseId: form.phaseId || null,
@@ -314,11 +396,12 @@ export function TradeForm({
       tradeDate: form.tradeDate || null,
       openedAt: form.openedAt,
       closedAt: form.status === "open" ? null : form.closedAt || null,
-      entryPrice: num(form.entryPrice) ?? 0,
-      exitPrice: form.status === "open" ? null : (num(form.exitPrice) ?? null),
+      // With fills, the server recomputes entry, exit and size from them; a blank field takes the fills' figure.
+      entryPrice: num(form.entryPrice) ?? (position.entry || 0),
+      exitPrice: form.status === "open" ? null : (num(form.exitPrice) ?? position.exit ?? null),
       stopLoss: num(form.stopLoss) ?? null,
       takeProfit: num(form.takeProfit) ?? null,
-      quantity: num(form.quantity) ?? 0,
+      quantity: num(form.quantity) ?? (position.quantity || 0),
       riskBasis: form.riskBasis,
       manualRisk: num(form.manualRisk) ?? null,
       balanceAtEntry: num(form.balanceAtEntry) ?? null,
@@ -378,11 +461,13 @@ export function TradeForm({
             } as never);
 
       if (!res.ok) {
-        const field = res.field?.split(".")[0];
-        setErrors([{ message: res.error, field }]);
-        setServerError(res.error);
+        // On its field when the form has one (fills.2.price → that fill's price); otherwise above the form. Always a toast.
+        const key = issueKeyForServerField(res.field);
         toast.show(res.error, "error");
-        focusField(field);
+        if (key) {
+          setServerIssues({ [key]: { message: res.error } });
+          focusField(key);
+        } else setServerError(res.error);
         return;
       }
       setDirty(false);
@@ -424,7 +509,7 @@ export function TradeForm({
     const active = next?.phases.find((p) => p.status === "active");
     setForm((f) => ({ ...f, accountId: id, phaseId: active?.id ?? "" }));
     setDirty(true);
-    setErrors((es) => es.filter((e) => e.field !== "accountId"));
+    clearServerIssue("accountId");
   }
 
   /** Adds a linear perpetual for a typed pair (ETHUSD, SOL/USDT…) and selects it. */
@@ -479,7 +564,8 @@ export function TradeForm({
   }
 
   const toggleSection = (key: SectionKey) => setOpen((o) => ({ ...o, [key]: !o[key] }));
-  const sectionHasError = (key: SectionKey) => errors.some((e) => (SECTION_OF_FIELD[e.field ?? ""] ?? "execution") === key);
+  const sectionHasError = (key: SectionKey) => (Object.keys(live.visible) as TradeIssueKey[]).some((k) => isError(live.visible[k]) && sectionOf(k) === key);
+  const newSymbolIssue: FieldIssue | null = newSymbol.trim() && !guessCryptoPair(newSymbol, accountCurrency) ? { message: "Type a pair like ETHUSD or SOL/USDT: the coin, then the currency it's priced in." } : null;
   const quantityLabel = assetClass === "forex" ? "Lot size" : `Quantity (${instrument?.quantityUnit ?? "units"})`;
   const priceStep = instrument ? String(10 ** -instrument.pricePrecision) : "any";
 
@@ -511,8 +597,8 @@ export function TradeForm({
           {/* ------------------------------ Execution ------------------------------ */}
           <FormSection title="Execution" open={open.execution} onToggle={() => toggleSection("execution")} flagged={sectionHasError("execution")}>
             <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-              <F field="accountId" label="Account" error={errorFor("accountId")} hint={account ? `${account.currency} account${account.firmName ? ` · ${account.firmName}` : ""}` : undefined}>
-                <Select value={form.accountId} onChange={(e) => chooseAccount(e.target.value)} aria-invalid={!!errorFor("accountId")}>
+              <F field="accountId" label="Account" htmlFor={fid("accountId")} error={msg("accountId")} hint={account ? `${account.currency} account${account.firmName ? ` · ${account.firmName}` : ""}` : undefined}>
+                <Select {...ip("accountId")} value={form.accountId} onChange={(e) => chooseAccount(e.target.value)}>
                   <option value="">Choose an account…</option>
                   {options.accounts.map((a) => (
                     <option key={a.id} value={a.id}>
@@ -521,8 +607,8 @@ export function TradeForm({
                   ))}
                 </Select>
               </F>
-              <F field="phaseId" label="Phase" error={errorFor("phaseId")}>
-                <Select value={form.phaseId} onChange={(e) => set("phaseId", e.target.value)} disabled={!account}>
+              <F field="phaseId" label="Phase" htmlFor={fid("phaseId")} error={msg("phaseId")}>
+                <Select {...ip("phaseId")} value={form.phaseId} onChange={(e) => set("phaseId", e.target.value)} disabled={!account}>
                   <option value="">No phase</option>
                   {account?.phases.map((p) => (
                     <option key={p.id} value={p.id}>
@@ -534,7 +620,8 @@ export function TradeForm({
               <F
                 field="instrumentId"
                 label={assetClass === "forex" ? "Pair" : "Instrument"}
-                error={errorFor("instrumentId")}
+                htmlFor={fid("instrumentId")}
+                error={msg("instrumentId")}
                 hint={
                   instrument
                     ? assetClass === "forex"
@@ -543,7 +630,7 @@ export function TradeForm({
                     : undefined
                 }
               >
-                <Select value={form.instrumentId} onChange={(e) => set("instrumentId", e.target.value)} aria-invalid={!!errorFor("instrumentId")}>
+                <Select {...ip("instrumentId")} value={form.instrumentId} onChange={(e) => set("instrumentId", e.target.value)}>
                   <option value="">{assetClass === "forex" ? "Choose a pair…" : "Choose an instrument…"}</option>
                   {instruments.map((i) => (
                     <option key={i.id} value={i.id}>
@@ -554,8 +641,8 @@ export function TradeForm({
                   ))}
                 </Select>
               </F>
-              <F field="direction" label="Direction">
-                <div className="grid grid-cols-2" role="radiogroup" aria-label="Direction">
+              <F field="direction" label="Direction" error={msg("direction")}>
+                <div id={fid("direction")} className={cx("grid grid-cols-2", isError(live.visible.direction) && "outline outline-1 outline-error")} role="radiogroup" aria-label="Direction" aria-invalid={isError(live.visible.direction) || undefined}>
                   {(["long", "short"] as const).map((d) => (
                     <button
                       key={d}
@@ -573,30 +660,31 @@ export function TradeForm({
                   ))}
                 </div>
               </F>
-              <F field="status" label="Status">
-                <Select value={form.status} onChange={(e) => set("status", e.target.value as TradeFormInitial["status"])}>
+              <F field="status" label="Status" htmlFor={fid("status")} error={msg("status")}>
+                <Select {...ip("status")} value={form.status} onChange={(e) => set("status", e.target.value as TradeFormInitial["status"])}>
                   <option value="closed">Closed</option>
                   <option value="open">Open</option>
                   <option value="cancelled">Cancelled</option>
                 </Select>
               </F>
-              <F field="tradeDate" label="Trade date" hint="Blank = the open time's date in your journal time zone.">
-                <Input type="date" value={form.tradeDate} onChange={(e) => set("tradeDate", e.target.value)} />
+              <F field="tradeDate" label="Trade date" htmlFor={fid("tradeDate")} error={msg("tradeDate")} hint="Blank = the open time's date in your journal time zone.">
+                <Input {...ip("tradeDate")} type="date" value={form.tradeDate} onChange={(e) => set("tradeDate", e.target.value)} />
               </F>
-              <F field="openedAt" label="Opened" error={errorFor("openedAt")}>
-                <DateTimeInput value={form.openedAt} hydrated={hydrated} onChange={(v) => set("openedAt", v)} invalid={!!errorFor("openedAt")} />
+              <F field="openedAt" label="Opened" htmlFor={fid("openedAt")} error={msg("openedAt")}>
+                <DateTimeInput value={form.openedAt} hydrated={hydrated} onChange={(v) => set("openedAt", v)} inputProps={ip("openedAt")} />
               </F>
               {form.status !== "open" ? (
-                <F field="closedAt" label="Closed" error={errorFor("closedAt")}>
-                  <DateTimeInput value={form.closedAt} hydrated={hydrated} onChange={(v) => set("closedAt", v)} invalid={!!errorFor("closedAt")} />
+                <F field="closedAt" label="Closed" htmlFor={fid("closedAt")} error={msg("closedAt")}>
+                  <DateTimeInput value={form.closedAt} hydrated={hydrated} onChange={(v) => set("closedAt", v)} inputProps={ip("closedAt")} />
                 </F>
               ) : null}
             </div>
 
             {assetClass === "crypto" ? (
               <div className="mt-3 flex flex-wrap items-end gap-2">
-                <Field label="Not listed? Add a pair">
+                <Field label="Not listed? Add a pair" error={newSymbolIssue ? <IssueText issue={newSymbolIssue} /> : null}>
                   <Input
+                    aria-invalid={newSymbolIssue ? true : undefined}
                     value={newSymbol}
                     onChange={(e) => setNewSymbol(e.target.value)}
                     onKeyDown={(e) => {
@@ -620,16 +708,16 @@ export function TradeForm({
 
             <SubHead>Prices & size</SubHead>
             <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-              <F field="entryPrice" label="Entry price" error={errorFor("entryPrice")}>
-                <Input inputMode="decimal" step={priceStep} value={form.entryPrice} onChange={(e) => set("entryPrice", e.target.value)} aria-invalid={!!errorFor("entryPrice")} />
+              <F field="entryPrice" label="Entry price" htmlFor={fid("entryPrice")} error={msg("entryPrice")}>
+                <Input {...ip("entryPrice")} inputMode="decimal" step={priceStep} value={form.entryPrice} onChange={(e) => set("entryPrice", e.target.value)} />
               </F>
               {form.status !== "open" ? (
-                <F field="exitPrice" label="Exit price" error={errorFor("exitPrice")}>
-                  <Input inputMode="decimal" value={form.exitPrice} onChange={(e) => set("exitPrice", e.target.value)} aria-invalid={!!errorFor("exitPrice")} />
+                <F field="exitPrice" label="Exit price" htmlFor={fid("exitPrice")} error={msg("exitPrice")}>
+                  <Input {...ip("exitPrice")} inputMode="decimal" value={form.exitPrice} onChange={(e) => set("exitPrice", e.target.value)} />
                 </F>
               ) : null}
-              <F field="quantity" label={quantityLabel} error={errorFor("quantity")}>
-                <Input inputMode="decimal" value={form.quantity} onChange={(e) => set("quantity", e.target.value)} aria-invalid={!!errorFor("quantity")} />
+              <F field="quantity" label={quantityLabel} htmlFor={fid("quantity")} error={msg("quantity")} hint={instrument?.minQuantity ? `Minimum ${instrument.minQuantity}${instrument.quantityUnit ? ` ${instrument.quantityUnit}` : ""}.` : undefined}>
+                <Input {...ip("quantity")} inputMode="decimal" value={form.quantity} onChange={(e) => set("quantity", e.target.value)} />
                 {assetClass === "forex" ? (
                   <div className="mt-1.5 flex gap-1">
                     {[
@@ -644,15 +732,15 @@ export function TradeForm({
                   </div>
                 ) : null}
               </F>
-              <F field="stopLoss" label="Stop loss" error={errorFor("stopLoss") ?? blockingFor("stopLoss")}>
-                <Input inputMode="decimal" value={form.stopLoss} onChange={(e) => set("stopLoss", e.target.value)} />
+              <F field="stopLoss" label="Stop loss" htmlFor={fid("stopLoss")} error={msg("stopLoss")}>
+                <Input {...ip("stopLoss")} inputMode="decimal" value={form.stopLoss} onChange={(e) => set("stopLoss", e.target.value)} />
               </F>
-              <F field="takeProfit" label="Take profit">
-                <Input inputMode="decimal" value={form.takeProfit} onChange={(e) => set("takeProfit", e.target.value)} />
+              <F field="takeProfit" label="Take profit" htmlFor={fid("takeProfit")} error={msg("takeProfit")}>
+                <Input {...ip("takeProfit")} inputMode="decimal" value={form.takeProfit} onChange={(e) => set("takeProfit", e.target.value)} />
               </F>
               {assetClass === "crypto" ? (
-                <F field="contractSize" label="Contract size override" hint={`Instrument default: ${instrument?.contractSize ?? "—"}`}>
-                  <Input inputMode="decimal" value={form.contractSize} onChange={(e) => set("contractSize", e.target.value)} />
+                <F field="contractSize" label="Contract size override" htmlFor={fid("contractSize")} error={msg("contractSize")} hint={`Instrument default: ${instrument?.contractSize ?? "—"}`}>
+                  <Input {...ip("contractSize")} inputMode="decimal" value={form.contractSize} onChange={(e) => set("contractSize", e.target.value)} />
                 </F>
               ) : null}
             </div>
@@ -666,12 +754,13 @@ export function TradeForm({
                 </Select>
               </F>
               {form.riskBasis === "manual" ? (
-                <F field="manualRisk" label={`Initial risk (${accountCurrency})`}>
-                  <Input inputMode="decimal" value={form.manualRisk} onChange={(e) => set("manualRisk", e.target.value)} />
+                <F field="manualRisk" label={`Initial risk (${accountCurrency})`} htmlFor={fid("manualRisk")} error={msg("manualRisk")}>
+                  <Input {...ip("manualRisk")} inputMode="decimal" value={form.manualRisk} onChange={(e) => set("manualRisk", e.target.value)} />
                 </F>
               ) : null}
-              <F field="balanceAtEntry" label="Balance at entry" hint="For risk %. Leave blank if unknown.">
+              <F field="balanceAtEntry" label="Balance at entry" htmlFor={fid("balanceAtEntry")} error={msg("balanceAtEntry")} hint="For risk %. Leave blank if unknown.">
                 <Input
+                  {...ip("balanceAtEntry")}
                   inputMode="decimal"
                   value={form.balanceAtEntry}
                   onChange={(e) => set("balanceAtEntry", e.target.value)}
@@ -680,11 +769,11 @@ export function TradeForm({
               </F>
               {assetClass === "crypto" ? (
                 <>
-                  <F field="leverage" label="Leverage (×)" hint="For margin only; never changes size or P&L.">
-                    <Input inputMode="decimal" value={form.leverage} onChange={(e) => set("leverage", e.target.value)} />
+                  <F field="leverage" label="Leverage (×)" htmlFor={fid("leverage")} error={msg("leverage")} hint="For margin only; never changes size or P&L.">
+                    <Input {...ip("leverage")} inputMode="decimal" value={form.leverage} onChange={(e) => set("leverage", e.target.value)} />
                   </F>
-                  <F field="liquidationPrice" label="Liquidation price" hint="From your platform; never estimated.">
-                    <Input inputMode="decimal" value={form.liquidationPrice} onChange={(e) => set("liquidationPrice", e.target.value)} />
+                  <F field="liquidationPrice" label="Liquidation price" htmlFor={fid("liquidationPrice")} error={msg("liquidationPrice")} hint="From your platform; never estimated.">
+                    <Input {...ip("liquidationPrice")} inputMode="decimal" value={form.liquidationPrice} onChange={(e) => set("liquidationPrice", e.target.value)} />
                   </F>
                 </>
               ) : null}
@@ -692,16 +781,16 @@ export function TradeForm({
 
             <SubHead>Result & costs</SubHead>
             <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-              <F field="pnlSource" label="P&L">
-                <Select value={form.pnlSource} onChange={(e) => set("pnlSource", e.target.value as TradeFormInitial["pnlSource"])}>
+              <F field="pnlSource" label="P&L" htmlFor={fid("pnlSource")}>
+                <Select id={fid("pnlSource")} value={form.pnlSource} onChange={(e) => set("pnlSource", e.target.value as TradeFormInitial["pnlSource"])}>
                   <option value="calculated">Calculate from prices</option>
                   <option value="manual_net">Broker&apos;s final P&amp;L (after costs)</option>
                   <option value="manual">Broker&apos;s gross P&amp;L (before costs)</option>
                 </Select>
               </F>
               {form.pnlSource !== "calculated" ? (
-                <F field="manualGross" label={`${form.pnlSource === "manual_net" ? "Final" : "Gross"} P&L (${accountCurrency})`} hint="Exactly as your broker shows it.">
-                  <Input inputMode="decimal" value={form.manualGross} onChange={(e) => set("manualGross", e.target.value)} />
+                <F field="manualGross" label={`${form.pnlSource === "manual_net" ? "Final" : "Gross"} P&L (${accountCurrency})`} htmlFor={fid("manualGross")} error={msg("manualGross")} hint="Exactly as your broker shows it.">
+                  <Input {...ip("manualGross")} inputMode="decimal" value={form.manualGross} onChange={(e) => set("manualGross", e.target.value)} />
                 </F>
               ) : null}
               {assetClass === "forex" ? (
@@ -709,6 +798,8 @@ export function TradeForm({
                   <F
                     field="commission"
                     label={`Commission (${accountCurrency})`}
+                    htmlFor={fid("commission")}
+                    error={msg("commission")}
                     hint={[
                       suggestedCommission != null ? `Pair rate × lots = ${suggestedCommission}.` : "A positive cost.",
                       position.fillFees ? `Fill fees of ${fmt(position.fillFees, accountCurrency)} are added on top: ${fmt(forexCommission, accountCurrency)} in total.` : "",
@@ -717,7 +808,7 @@ export function TradeForm({
                       .join(" ")}
                   >
                     <div className="flex gap-1.5">
-                      <Input inputMode="decimal" value={form.commission} onChange={(e) => set("commission", e.target.value)} />
+                      <Input {...ip("commission")} inputMode="decimal" value={form.commission} onChange={(e) => set("commission", e.target.value)} />
                       {suggestedCommission != null && form.commission !== String(suggestedCommission) ? (
                         <Button size="sm" variant="ghost" className="h-10" onClick={() => set("commission", String(suggestedCommission))}>
                           Use
@@ -725,8 +816,8 @@ export function TradeForm({
                       ) : null}
                     </div>
                   </F>
-                  <F field="swap" label={`Swap (${accountCurrency})`} hint="Signed: + received, − paid.">
-                    <Input inputMode="decimal" value={form.swap} onChange={(e) => set("swap", e.target.value)} />
+                  <F field="swap" label={`Swap (${accountCurrency})`} htmlFor={fid("swap")} error={msg("swap")} hint="Signed: + received, − paid.">
+                    <Input {...ip("swap")} inputMode="decimal" value={form.swap} onChange={(e) => set("swap", e.target.value)} />
                   </F>
                 </>
               ) : (
@@ -734,7 +825,8 @@ export function TradeForm({
                   <F
                     field="fees"
                     label={`Fees (total, ${accountCurrency})`}
-                    error={errorFor("fees") ?? blockingFor("fees")}
+                    htmlFor={fid("fees")}
+                    error={msg("fees")}
                     hint={
                       position.fillFees
                         ? `Fill fees of ${fmt(position.fillFees, accountCurrency)} are added on top of what you enter here (blank = the fill fees only): ${fmt(cryptoFees?.total, accountCurrency)} in total.`
@@ -743,10 +835,10 @@ export function TradeForm({
                           : "Blank = estimated from the instrument's rates."
                     }
                   >
-                    <Input inputMode="decimal" value={form.fees} onChange={(e) => set("fees", e.target.value)} />
+                    <Input {...ip("fees")} inputMode="decimal" value={form.fees} onChange={(e) => set("fees", e.target.value)} />
                   </F>
-                  <F field="funding" label="Funding" hint="Signed: + received, − paid.">
-                    <Input inputMode="decimal" value={form.funding} onChange={(e) => set("funding", e.target.value)} />
+                  <F field="funding" label="Funding" htmlFor={fid("funding")} error={msg("funding")} hint="Signed: + received, − paid.">
+                    <Input {...ip("funding")} inputMode="decimal" value={form.funding} onChange={(e) => set("funding", e.target.value)} />
                   </F>
                   <F field="entryLiquidity" label="Entry / exit fill">
                     <div className="grid grid-cols-2 gap-1.5">
@@ -760,34 +852,37 @@ export function TradeForm({
                       </Select>
                     </div>
                   </F>
-                  <F field="makerFees" label="Maker fees (breakdown)">
-                    <Input inputMode="decimal" value={form.makerFees} onChange={(e) => set("makerFees", e.target.value)} />
+                  <F field="makerFees" label="Maker fees (breakdown)" htmlFor={fid("makerFees")} error={msg("makerFees")}>
+                    <Input {...ip("makerFees")} inputMode="decimal" value={form.makerFees} onChange={(e) => set("makerFees", e.target.value)} />
                   </F>
-                  <F field="takerFees" label="Taker fees (breakdown)">
-                    <Input inputMode="decimal" value={form.takerFees} onChange={(e) => set("takerFees", e.target.value)} />
+                  <F field="takerFees" label="Taker fees (breakdown)" htmlFor={fid("takerFees")} error={msg("takerFees")}>
+                    <Input {...ip("takerFees")} inputMode="decimal" value={form.takerFees} onChange={(e) => set("takerFees", e.target.value)} />
                   </F>
                 </>
               )}
-              <F field="otherCosts" label={`Other costs (${accountCurrency})`}>
-                <Input inputMode="decimal" value={form.otherCosts} onChange={(e) => set("otherCosts", e.target.value)} />
+              <F field="otherCosts" label={`Other costs (${accountCurrency})`} htmlFor={fid("otherCosts")} error={msg("otherCosts")} hint="A positive cost, e.g. a platform fee.">
+                <Input {...ip("otherCosts")} inputMode="decimal" value={form.otherCosts} onChange={(e) => set("otherCosts", e.target.value)} />
               </F>
               {needsForexRate && forexSpec ? (
                 <F
                   field="quoteToAccountRate"
                   label={`${forexSpec.quoteCurrency} → ${accountCurrency} rate`}
-                  error={errorFor("quoteToAccountRate") ?? blockingFor("quoteToAccountRate")}
-                  hint={`1 ${forexSpec.quoteCurrency} = ? ${accountCurrency}. Needed because the account is in neither ${forexSpec.baseCurrency} nor ${forexSpec.quoteCurrency}; never fetched or guessed.`}
+                  htmlFor={fid("quoteToAccountRate")}
+                  error={msg("quoteToAccountRate")}
+                  hint={`How many ${accountCurrency} one ${forexSpec.quoteCurrency} was worth${form.status === "closed" ? " at the close" : ""}. Needed because the account is in neither ${forexSpec.baseCurrency} nor ${forexSpec.quoteCurrency}; never fetched or guessed.`}
                 >
-                  <Input inputMode="decimal" value={form.quoteToAccountRate} onChange={(e) => set("quoteToAccountRate", e.target.value)} />
+                  <Input {...ip("quoteToAccountRate")} inputMode="decimal" value={form.quoteToAccountRate} onChange={(e) => set("quoteToAccountRate", e.target.value)} />
                 </F>
               ) : null}
               {assetClass === "crypto" && instrument && instrument.settlementCurrency.toUpperCase() !== accountCurrency.toUpperCase() ? (
                 <F
                   field="settlementToAccountRate"
                   label={`${instrument.settlementCurrency} → ${accountCurrency} rate`}
-                  error={errorFor("settlementToAccountRate") ?? blockingFor("settlementToAccountRate")}
+                  htmlFor={fid("settlementToAccountRate")}
+                  error={msg("settlementToAccountRate")}
+                  hint={`How many ${accountCurrency} one ${instrument.settlementCurrency} was worth${form.status === "closed" ? " at the close" : ""}. Needed because the trade settles in ${instrument.settlementCurrency}; never fetched or guessed.`}
                 >
-                  <Input inputMode="decimal" value={form.settlementToAccountRate} onChange={(e) => set("settlementToAccountRate", e.target.value)} />
+                  <Input {...ip("settlementToAccountRate")} inputMode="decimal" value={form.settlementToAccountRate} onChange={(e) => set("settlementToAccountRate", e.target.value)} />
                 </F>
               ) : null}
             </div>
@@ -797,7 +892,10 @@ export function TradeForm({
               hydrated={hydrated}
               onChange={(fills) => set("fills", fills)}
               currency={accountCurrency}
-              error={errorFor("fills") ?? blockingFor("fills")}
+              error={msg("fills")}
+              errorId={fid("fills")}
+              cellProps={(i, col) => ip(fillKey(i, col))}
+              cellMessage={(i, col) => msg(fillKey(i, col))}
               feeNote={
                 position.fillFees
                   ? `Fill fees (${fmt(position.fillFees, accountCurrency)}) are added on top of the ${assetClass === "forex" ? "commission" : "fees"} entered above.`
@@ -857,6 +955,7 @@ export function TradeForm({
                   No strategies yet. <Link className="underline" href="/strategies">Add your strategies and setups</Link> to tag trades with them.
                 </p>
               )}
+              {msg("strategyIds") ? <div id={fid("strategyIds")} className="text-[0.8125rem]">{msg("strategyIds")}</div> : null}
             </div>
             <div className="mt-4 grid gap-4">
               <F field="thesis" label="Thesis" hint="The idea in a sentence or two: why this trade, here, now.">
@@ -902,11 +1001,11 @@ export function TradeForm({
                   <SuggestInput value={form[k]} onChange={(v) => set(k, v)} suggestions={options.vocabulary.emotions} maxLength={40} />
                 </F>
               ))}
-              <F field="executionRating" label="Execution (1–5)">
-                <Rating value={form.executionRating} onChange={(v) => set("executionRating", v)} label="Execution rating" />
+              <F field="executionRating" label="Execution (1–5)" error={msg("executionRating")}>
+                <Rating id={fid("executionRating")} value={form.executionRating} onChange={(v) => set("executionRating", v)} label="Execution rating" />
               </F>
-              <F field="disciplineRating" label="Discipline (1–5)">
-                <Rating value={form.disciplineRating} onChange={(v) => set("disciplineRating", v)} label="Discipline rating" />
+              <F field="disciplineRating" label="Discipline (1–5)" error={msg("disciplineRating")}>
+                <Rating id={fid("disciplineRating")} value={form.disciplineRating} onChange={(v) => set("disciplineRating", v)} label="Discipline rating" />
               </F>
             </div>
             <div className="mt-4 space-y-2" data-field="mistakeTagIds">
@@ -923,6 +1022,7 @@ export function TradeForm({
                 ))}
                 {!mistakeTags.length ? <p className="text-[0.8125rem] text-muted">No mistake tags yet.</p> : null}
               </div>
+              {msg("mistakeTagIds") ? <div id={fid("mistakeTagIds")} className="text-[0.8125rem]">{msg("mistakeTagIds")}</div> : null}
               <div className="flex max-w-sm gap-2">
                 <Input
                   placeholder="New mistake tag"
@@ -944,11 +1044,11 @@ export function TradeForm({
             <SubHead>How far it moved (optional)</SubHead>
             <p className="-mt-2 mb-3 text-[0.8125rem] text-muted">Copy these from your platform if it shows them. They are never guessed from entry and exit.</p>
             <div className="grid gap-4 sm:grid-cols-2">
-              <F field="mae" label={`Worst point against you, MAE (${accountCurrency})`} hint="Biggest open loss before closing, e.g. 150.">
-                <Input inputMode="decimal" value={form.mae} onChange={(e) => set("mae", e.target.value)} />
+              <F field="mae" label={`Worst point against you, MAE (${accountCurrency})`} htmlFor={fid("mae")} error={msg("mae")} hint="Biggest open loss before closing, e.g. 150.">
+                <Input {...ip("mae")} inputMode="decimal" value={form.mae} onChange={(e) => set("mae", e.target.value)} />
               </F>
-              <F field="mfe" label={`Best point in your favour, MFE (${accountCurrency})`} hint="Biggest open profit before closing, e.g. 400.">
-                <Input inputMode="decimal" value={form.mfe} onChange={(e) => set("mfe", e.target.value)} />
+              <F field="mfe" label={`Best point in your favour, MFE (${accountCurrency})`} htmlFor={fid("mfe")} error={msg("mfe")} hint="Biggest open profit before closing, e.g. 400.">
+                <Input {...ip("mfe")} inputMode="decimal" value={form.mfe} onChange={(e) => set("mfe", e.target.value)} />
               </F>
             </div>
           </FormSection>
@@ -965,7 +1065,10 @@ export function TradeForm({
               onChange={(media) => set("media", media)}
               mediaMap={mediaMap}
               onMediaLoaded={(items) => setMediaMap((m) => ({ ...m, ...Object.fromEntries(items.map((i) => [i.id, i])) }))}
+              fieldProps={(i, col: MediaColumn) => ip(mediaKey(i, col))}
+              fieldMessage={(i, col: MediaColumn) => msg(mediaKey(i, col))}
             />
+            {msg("media") ? <div id={fid("media")} className="mt-2 text-[0.8125rem]">{msg("media")}</div> : null}
           </FormSection>
 
           {/* --------------------------------- Notes --------------------------------- */}
@@ -1015,7 +1118,7 @@ export function TradeForm({
             {allIssues.length ? (
               <ul className="space-y-1 border-t border-rule-soft px-4 py-2">
                 {allIssues.map((i) => (
-                  <li key={i.field + i.message} className={cx("text-[0.8125rem]", i.severity === "info" ? "text-muted" : "text-danger")}>
+                  <li key={i.field + i.message} className={cx("text-[0.8125rem]", blocking.includes(i) ? "text-error" : "text-warning")}>
                     {i.message}
                   </li>
                 ))}
@@ -1025,6 +1128,12 @@ export function TradeForm({
           </section>
 
           <div className="flex flex-col gap-2">
+            <ErrorSummary
+              issues={live.visible}
+              labels={Object.fromEntries(Object.keys(live.visible).map((k) => [k, tradeIssueLabel(k)])) as Record<TradeIssueKey, string>}
+              fieldId={fid}
+            />
+            {live.visible.calc ? <div className="text-[0.8125rem]">{msg("calc")}</div> : null}
             <Button variant="primary" loading={saving} onClick={submit}>
               {isEdit ? "Save changes" : "Log trade"}
             </Button>
@@ -1096,12 +1205,12 @@ export function TradeForm({
 function FormSection({ title, open, onToggle, flagged, children }: { title: string; open: boolean; onToggle: () => void; flagged?: boolean; children: ReactNode }) {
   const id = useId();
   return (
-    <section className={cx("border bg-paper", flagged ? "border-danger/60" : "border-rule-soft")}>
+    <section className={cx("border bg-paper", flagged ? "border-error/60" : "border-rule-soft")}>
       <h2>
         <button type="button" onClick={onToggle} aria-expanded={open} aria-controls={id} className="flex w-full items-center justify-between gap-3 px-5 py-3.5 text-left">
           <span className="label text-ink">
             {title}
-            {flagged ? <span className="ml-2 text-danger">needs attention</span> : null}
+            {flagged ? <span className="ml-2 text-error">needs attention</span> : null}
           </span>
           <span aria-hidden className={cx("text-muted transition-transform duration-200", open && "rotate-180")}>
             ▾
@@ -1139,12 +1248,14 @@ function PreviewRow({ label, value, strong }: { label: string; value: string; st
   );
 }
 
-function DateTimeInput({ value, onChange, hydrated, invalid }: { value: string; onChange: (iso: string) => void; hydrated: boolean; invalid?: boolean }) {
+type LiveInputProps = { id?: string; "aria-invalid"?: true; "data-field-state"?: string; onBlur?: () => void; onInput?: () => void };
+
+function DateTimeInput({ value, onChange, hydrated, inputProps }: { value: string; onChange: (iso: string) => void; hydrated: boolean; inputProps?: LiveInputProps }) {
   // Before hydration the browser's time zone is unknown: render an inert placeholder rather than a wrong time.
-  if (!hydrated) return <Input type="datetime-local" disabled value="" readOnly />;
+  if (!hydrated) return <Input id={inputProps?.id} type="datetime-local" disabled value="" readOnly />;
   return (
     <div className="flex gap-1.5">
-      <Input type="datetime-local" value={isoToLocalInput(value)} onChange={(e) => onChange(localInputToIso(e.target.value))} aria-invalid={invalid} />
+      <Input {...inputProps} type="datetime-local" value={isoToLocalInput(value)} onChange={(e) => onChange(localInputToIso(e.target.value))} />
       <Button size="sm" variant="ghost" className="h-10" onClick={() => onChange(new Date(Math.floor(Date.now() / 60_000) * 60_000).toISOString())} title="Set to now">
         Now
       </Button>
@@ -1180,9 +1291,9 @@ function ToggleChip({ checked, onChange, children }: { checked: boolean; onChang
   );
 }
 
-function Rating({ value, onChange, label }: { value: string; onChange: (v: string) => void; label: string }) {
+function Rating({ id, value, onChange, label }: { id?: string; value: string; onChange: (v: string) => void; label: string }) {
   return (
-    <div className="flex gap-1" role="radiogroup" aria-label={label}>
+    <div id={id} className="flex gap-1" role="radiogroup" aria-label={label}>
       {[1, 2, 3, 4, 5].map((n) => (
         <button
           key={n}
@@ -1208,18 +1319,31 @@ function FillsEditor({
   hydrated,
   currency,
   error,
+  errorId,
   feeNote,
+  cellProps,
+  cellMessage,
 }: {
   fills: FillRow[];
   onChange: (fills: FillRow[]) => void;
   hydrated: boolean;
   currency: string;
-  error?: string | null;
+  /** The message slot for the fills as a whole (exit quantity ≠ entry quantity…). */
+  error?: ReactNode;
+  errorId?: string;
   feeNote?: string | null;
+  /** Live-validation props (id, state, touch) for one cell's input. */
+  cellProps?: (row: number, col: FillColumn) => LiveInputProps;
+  /** The message under one cell. */
+  cellMessage?: (row: number, col: FillColumn) => ReactNode;
 }) {
   function update(i: number, patch: Partial<FillRow>) {
     onChange(fills.map((f, j) => (j === i ? { ...f, ...patch } : f)));
   }
+  const cell = (i: number, col: FillColumn) => {
+    const m = cellMessage?.(i, col);
+    return m ? <div className="mt-1 text-[0.75rem] leading-snug">{m}</div> : null;
+  };
   return (
     <div className="mt-6 space-y-2 border-t border-rule-soft pt-4" data-field="fills">
       <div className="flex items-center justify-between">
@@ -1243,28 +1367,38 @@ function FillsEditor({
             </thead>
             <tbody>
               {fills.map((f, i) => (
-                <tr key={i} className="border-b border-rule-soft">
+                <tr key={i} className="border-b border-rule-soft align-top">
                   <td className="py-1.5 pr-2">
-                    <Select aria-label="Side" value={f.side} onChange={(e) => update(i, { side: e.target.value as "entry" | "exit" })}>
+                    <Select aria-label={`Fill ${i + 1} side`} value={f.side} onChange={(e) => update(i, { side: e.target.value as "entry" | "exit" })}>
                       <option value="entry">Entry</option>
                       <option value="exit">Exit</option>
                     </Select>
                   </td>
                   <td className="py-1.5 pr-2">
                     {hydrated ? (
-                      <Input aria-label="Time" type="datetime-local" value={isoToLocalInput(f.executedAt)} onChange={(e) => update(i, { executedAt: localInputToIso(e.target.value) })} />
+                      <Input
+                        {...cellProps?.(i, "executedAt")}
+                        aria-label={`Fill ${i + 1} time`}
+                        type="datetime-local"
+                        value={isoToLocalInput(f.executedAt)}
+                        onChange={(e) => update(i, { executedAt: localInputToIso(e.target.value) })}
+                      />
                     ) : (
                       <Input type="datetime-local" disabled readOnly value="" />
                     )}
+                    {cell(i, "executedAt")}
                   </td>
                   <td className="py-1.5 pr-2">
-                    <Input aria-label="Price" inputMode="decimal" value={f.price} onChange={(e) => update(i, { price: e.target.value })} />
+                    <Input {...cellProps?.(i, "price")} aria-label={`Fill ${i + 1} price`} inputMode="decimal" value={f.price} onChange={(e) => update(i, { price: e.target.value })} />
+                    {cell(i, "price")}
                   </td>
                   <td className="py-1.5 pr-2">
-                    <Input aria-label="Quantity" inputMode="decimal" value={f.quantity} onChange={(e) => update(i, { quantity: e.target.value })} />
+                    <Input {...cellProps?.(i, "quantity")} aria-label={`Fill ${i + 1} quantity`} inputMode="decimal" value={f.quantity} onChange={(e) => update(i, { quantity: e.target.value })} />
+                    {cell(i, "quantity")}
                   </td>
                   <td className="py-1.5 pr-2">
-                    <Input aria-label="Fee" inputMode="decimal" value={f.fee} onChange={(e) => update(i, { fee: e.target.value })} />
+                    <Input {...cellProps?.(i, "fee")} aria-label={`Fill ${i + 1} fee`} inputMode="decimal" value={f.fee} onChange={(e) => update(i, { fee: e.target.value })} />
+                    {cell(i, "fee")}
                   </td>
                   <td className="py-1.5">
                     <Button size="sm" variant="ghost" className="text-danger" onClick={() => onChange(fills.filter((_, j) => j !== i))}>
@@ -1279,16 +1413,15 @@ function FillsEditor({
             With fills, the entry/exit price and size are their averages. A closed trade&apos;s exit fills must add up to its entry fills.
           </p>
           {feeNote ? <p className="mt-1 text-[0.8125rem] text-ink-2">{feeNote}</p> : null}
-          {error ? (
-            <p role="alert" className="mt-1 text-[0.8125rem] text-danger">
-              {error}
-            </p>
-          ) : null}
         </div>
       ) : (
         <p className="text-[0.8125rem] text-muted">Scaled in or out? Add each fill and the averages are used.</p>
       )}
+      {error ? (
+        <div id={errorId} tabIndex={-1} role="alert" className="mt-1 text-[0.8125rem]">
+          {error}
+        </div>
+      ) : null}
     </div>
   );
 }
-

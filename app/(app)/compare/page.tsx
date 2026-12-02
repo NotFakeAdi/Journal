@@ -2,8 +2,9 @@ import type { Metadata } from "next";
 import { Suspense } from "react";
 import { ComparePageBody, type CompareSearchParams } from "@/components/app/compare/compare-page";
 import { Bone, PanelSkeleton } from "@/components/ui/skeletons";
-import { PageHeader } from "@/components/ui/ui";
+import { Notice, PageHeader } from "@/components/ui/ui";
 import { requireOwnerPage } from "@/lib/auth/dal";
+import { checkCompareSelection } from "@/lib/journal/writing-validation";
 
 export const metadata: Metadata = { title: "Compare trades" };
 
@@ -33,5 +34,13 @@ function CompareSkeleton() {
 async function Content({ searchParams }: { searchParams: PageProps<"/compare">["searchParams"] }) {
   await requireOwnerPage();
   const params = (await searchParams) as CompareSearchParams;
-  return <ComparePageBody searchParams={params} />;
+  // The picker inputs themselves live in ComparePageBody (components/app/compare/compare-page.tsx,
+  // owned by another agent); this guards their result without touching that file.
+  const selfCompare = checkCompareSelection(params.a ?? "", params.b ?? "");
+  return (
+    <>
+      {selfCompare ? <Notice tone="error">{selfCompare.message}</Notice> : null}
+      <ComparePageBody searchParams={params} />
+    </>
+  );
 }

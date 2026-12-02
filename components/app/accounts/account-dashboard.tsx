@@ -19,6 +19,15 @@ import { createTransactionAction } from "@/lib/journal/actions/transactions";
 import { rulesSchema, type CheckStatus, type PhaseRules } from "@/lib/journal/calc/rules";
 import { ESTIMATE_NOTE } from "@/lib/journal/calc/rules";
 import {
+  validatePhaseEndForm,
+  validatePhaseNameForm,
+  validateSnapshotForm,
+  validateTransactionForm,
+  type PhaseEndFieldKey,
+  type SnapshotFieldKey,
+  type TransactionFieldKey,
+} from "@/lib/journal/account-subform-validation";
+import {
   ACCOUNT_STATUSES,
   ASSET_CLASS_LABELS, FUNDING_LABELS, fundingSource,
   CHALLENGE_TYPE_LABELS,
@@ -32,10 +41,22 @@ import {
 import type { AccountDetail } from "@/lib/journal/server/accounts";
 import { LinkButton } from "@/components/ui/link-button";
 import { useToast } from "@/components/ui/toast";
+import { ErrorSummary, useLiveIssues } from "@/components/ui/field-issues";
 import { Badge, Button, ConfirmDialog, Dialog, EmptyState, Field, Input, Notice, Panel, Select, Textarea } from "@/components/ui/ui";
 import { RulesEditor } from "./rules-editor";
 
 const EMPTY_RULES = rulesSchema.parse({});
+
+const PHASE_END_FIELD_LABELS: Record<PhaseEndFieldKey, string> = { endedOn: "End date", endingBalance: "Ending balance" };
+const SNAPSHOT_FIELD_LABELS: Record<SnapshotFieldKey, string> = { balance: "Balance", equity: "Equity", takenAt: "Taken at" };
+const TXN_FIELD_LABELS: Record<TransactionFieldKey, string> = { amount: "Amount", currency: "Currency", occurredOn: "Date", payoutSplitPct: "Payout split" };
+
+function todayStr() {
+  return new Date().toISOString().slice(0, 10);
+}
+function nowLocalStr() {
+  return new Date().toISOString().slice(0, 16);
+}
 
 const STATUS_TONE: Record<AccountStatus, "neutral" | "success" | "published" | "archived" | "warning"> = {
   purchased: "neutral",
@@ -432,8 +453,11 @@ function PassPhaseDialog({
   const [pending, startTransition] = useTransition();
   const [error, setError] = useState<string | null>(null);
 
+  const live = useLiveIssues(validatePhaseEndForm({ endedOn, endingBalance }, { startingBalance: phase.startingBalance, rules: phase.rules, outcome: "pass", today: todayStr() }));
+
   function submit() {
     setError(null);
+    if (!live.submit()) return;
     const tmpl = templates.find((t) => t.id === newTemplateId);
     startTransition(async () => {
       const res = await passPhaseAction(account.id, phase.id, {
@@ -466,13 +490,14 @@ function PassPhaseDialog({
       <form id={formId} className="space-y-4" noValidate onSubmit={(e) => { e.preventDefault(); submit(); }}>
         {error ? <Notice tone="error">{error}</Notice> : null}
         <div className="grid gap-4 sm:grid-cols-2">
-          <Field label="End date" htmlFor={`${formId}-end`}>
-            <Input id={`${formId}-end`} type="date" value={endedOn} onChange={(e) => setEndedOn(e.target.value)} data-autofocus required />
+          <Field label="End date" htmlFor={`${formId}-end`} error={live.message("endedOn", setEndedOn)}>
+            <Input id={`${formId}-end`} type="date" value={endedOn} onChange={(e) => setEndedOn(e.target.value)} {...live.inputProps("endedOn")} data-autofocus required />
           </Field>
-          <Field label="Ending balance" htmlFor={`${formId}-endbal`}>
-            <Input id={`${formId}-endbal`} type="number" step="any" value={endingBalance} onChange={(e) => setEndingBalance(e.target.value)} required />
+          <Field label="Ending balance" htmlFor={`${formId}-endbal`} error={live.message("endingBalance", setEndingBalance)}>
+            <Input id={`${formId}-endbal`} type="number" step="any" value={endingBalance} onChange={(e) => setEndingBalance(e.target.value)} {...live.inputProps("endingBalance")} required />
           </Field>
         </div>
+        <ErrorSummary issues={live.visible} labels={PHASE_END_FIELD_LABELS} fieldId={(key) => `${formId}-${key === "endedOn" ? "end" : "endbal"}`} />
         <Field label="Next phase's starting balance" htmlFor={`${formId}-nextbal`} hint="Defaults to this phase's own starting balance (challenges usually restart at the full size, not the ending balance).">
           <Input id={`${formId}-nextbal`} type="number" step="any" value={nextStartingBalance} onChange={(e) => setNextStartingBalance(e.target.value)} />
         </Field>
@@ -516,8 +541,11 @@ function FailPhaseDialog({ account, phase, onClose, onDone }: { account: Account
   const [pending, startTransition] = useTransition();
   const [error, setError] = useState<string | null>(null);
 
+  const live = useLiveIssues(validatePhaseEndForm({ endedOn, endingBalance }, { startingBalance: phase.startingBalance, rules: phase.rules, outcome: "fail", today: todayStr() }));
+
   function submit() {
     setError(null);
+    if (!live.submit()) return;
     startTransition(async () => {
       const res = await failPhaseAction(account.id, phase.id, { endedOn, endingBalance: Number(endingBalance) || 0 });
       if (!res.ok) {
@@ -541,13 +569,14 @@ function FailPhaseDialog({ account, phase, onClose, onDone }: { account: Account
     >
       {error ? <Notice tone="error">{error}</Notice> : null}
       <div className="grid gap-4 sm:grid-cols-2">
-        <Field label="End date" htmlFor={`${formId}-end`}>
-          <Input id={`${formId}-end`} type="date" value={endedOn} onChange={(e) => setEndedOn(e.target.value)} />
+        <Field label="End date" htmlFor={`${formId}-end`} error={live.message("endedOn", setEndedOn)}>
+          <Input id={`${formId}-end`} type="date" value={endedOn} onChange={(e) => setEndedOn(e.target.value)} {...live.inputProps("endedOn")} />
         </Field>
-        <Field label="Ending balance" htmlFor={`${formId}-endbal`}>
-          <Input id={`${formId}-endbal`} type="number" step="any" value={endingBalance} onChange={(e) => setEndingBalance(e.target.value)} />
+        <Field label="Ending balance" htmlFor={`${formId}-endbal`} error={live.message("endingBalance", setEndingBalance)}>
+          <Input id={`${formId}-endbal`} type="number" step="any" value={endingBalance} onChange={(e) => setEndingBalance(e.target.value)} {...live.inputProps("endingBalance")} />
         </Field>
       </div>
+      <ErrorSummary issues={live.visible} labels={PHASE_END_FIELD_LABELS} fieldId={(key) => `${formId}-${key === "endedOn" ? "end" : "endbal"}`} />
     </ConfirmDialog>
   );
 }
@@ -561,13 +590,16 @@ function AddPhaseDialog({ accountId, templates, onClose, onDone }: { accountId: 
   const [rules, setRules] = useState<PhaseRules>(EMPTY_RULES);
   const [pending, startTransition] = useTransition();
   const [error, setError] = useState<string | null>(null);
+  const [rulesInvalid, setRulesInvalid] = useState(false);
+  const [attemptedSubmit, setAttemptedSubmit] = useState(false);
+
+  const live = useLiveIssues(validatePhaseNameForm({ name }));
 
   function submit() {
     setError(null);
-    if (!name.trim()) {
-      setError("Give the phase a name.");
-      return;
-    }
+    setAttemptedSubmit(true);
+    if (!live.submit()) return;
+    if (rulesInvalid) return;
     startTransition(async () => {
       const res = await addPhaseAction(accountId, { name: name.trim(), kind, ruleTemplateId: templateId || null, rules, activate: false });
       if (!res.ok) {
@@ -595,8 +627,8 @@ function AddPhaseDialog({ accountId, templates, onClose, onDone }: { accountId: 
       <form id={formId} className="space-y-4" noValidate onSubmit={(e) => { e.preventDefault(); submit(); }}>
         {error ? <Notice tone="error">{error}</Notice> : null}
         <div className="grid gap-4 sm:grid-cols-2">
-          <Field label="Name" htmlFor={`${formId}-name`}>
-            <Input id={`${formId}-name`} value={name} onChange={(e) => setName(e.target.value)} data-autofocus required />
+          <Field label="Name" htmlFor={`${formId}-name`} error={live.message("name", setName)}>
+            <Input id={`${formId}-name`} value={name} onChange={(e) => setName(e.target.value)} {...live.inputProps("name")} data-autofocus required />
           </Field>
           <Field label="Kind" htmlFor={`${formId}-kind`}>
             <Select id={`${formId}-kind`} value={kind} onChange={(e) => setKind(e.target.value as (typeof PHASE_KINDS)[number])}>
@@ -622,7 +654,7 @@ function AddPhaseDialog({ accountId, templates, onClose, onDone }: { accountId: 
             ))}
           </Select>
         </Field>
-        <RulesEditor value={rules} onChange={setRules} />
+        <RulesEditor value={rules} onChange={setRules} forceShowIssues={attemptedSubmit} onValidityChange={setRulesInvalid} />
       </form>
     </Dialog>
   );
@@ -634,10 +666,14 @@ function EditPhaseRulesDialog({ phase, onClose, onDone }: { phase: AccountDetail
   const [rules, setRules] = useState<PhaseRules>(phase.rules);
   const [pending, startTransition] = useTransition();
   const [error, setError] = useState<string | null>(null);
+  const [rulesInvalid, setRulesInvalid] = useState(false);
+  const [attemptedSubmit, setAttemptedSubmit] = useState(false);
   const editable = phase.status === "active" || phase.status === "pending";
 
   function submit() {
     setError(null);
+    setAttemptedSubmit(true);
+    if (rulesInvalid) return;
     startTransition(async () => {
       const res = await updatePhaseRulesAction(phase.id, rules);
       if (!res.ok) {
@@ -670,7 +706,7 @@ function EditPhaseRulesDialog({ phase, onClose, onDone }: { phase: AccountDetail
       {error ? <Notice tone="error">{error}</Notice> : null}
       <form id={formId} noValidate onSubmit={(e) => { e.preventDefault(); submit(); }}>
         <fieldset disabled={!editable}>
-          <RulesEditor value={rules} onChange={setRules} />
+          <RulesEditor value={rules} onChange={setRules} forceShowIssues={attemptedSubmit} onValidityChange={setRulesInvalid} />
         </fieldset>
       </form>
     </Dialog>
@@ -700,12 +736,11 @@ function RecordSnapshotDialog({
   const [pending, startTransition] = useTransition();
   const [error, setError] = useState<string | null>(null);
 
+  const live = useLiveIssues(validateSnapshotForm({ balance, equity, takenAt }, nowLocalStr()));
+
   function submit() {
     setError(null);
-    if (!balance && !equity) {
-      setError("Enter a balance or an equity figure.");
-      return;
-    }
+    if (!live.submit()) return;
     startTransition(async () => {
       const res = await recordSnapshotAction(accountId, {
         phaseId: phaseId || null,
@@ -745,17 +780,22 @@ function RecordSnapshotDialog({
             ))}
           </Select>
         </Field>
-        <Field label="Taken at" htmlFor={`${formId}-at`}>
-          <Input id={`${formId}-at`} type="datetime-local" value={takenAt} onChange={(e) => setTakenAt(e.target.value)} data-autofocus required />
+        <Field label="Taken at" htmlFor={`${formId}-at`} error={live.message("takenAt", setTakenAt)}>
+          <Input id={`${formId}-at`} type="datetime-local" value={takenAt} onChange={(e) => setTakenAt(e.target.value)} {...live.inputProps("takenAt")} data-autofocus required />
         </Field>
         <div className="grid gap-4 sm:grid-cols-2">
-          <Field label="Balance" htmlFor={`${formId}-bal`}>
-            <Input id={`${formId}-bal`} type="number" step="any" value={balance} onChange={(e) => setBalance(e.target.value)} />
+          <Field label="Balance" htmlFor={`${formId}-bal`} error={live.message("balance", setBalance)}>
+            <Input id={`${formId}-bal`} type="number" step="any" value={balance} onChange={(e) => setBalance(e.target.value)} {...live.inputProps("balance")} />
           </Field>
-          <Field label="Equity" htmlFor={`${formId}-eq`}>
-            <Input id={`${formId}-eq`} type="number" step="any" value={equity} onChange={(e) => setEquity(e.target.value)} />
+          <Field label="Equity" htmlFor={`${formId}-eq`} error={live.message("equity", setEquity)}>
+            <Input id={`${formId}-eq`} type="number" step="any" value={equity} onChange={(e) => setEquity(e.target.value)} {...live.inputProps("equity")} />
           </Field>
         </div>
+        <ErrorSummary
+          issues={live.visible}
+          labels={SNAPSHOT_FIELD_LABELS}
+          fieldId={(key) => `${formId}-${key === "takenAt" ? "at" : key === "balance" ? "bal" : "eq"}`}
+        />
         <Field label="Note" htmlFor={`${formId}-note`}>
           <Textarea id={`${formId}-note`} value={note} onChange={(e) => setNote(e.target.value)} rows={2} />
         </Field>
@@ -790,13 +830,12 @@ function QuickTransactionDialog({
   const [pending, startTransition] = useTransition();
   const [error, setError] = useState<string | null>(null);
 
+  const live = useLiveIssues(validateTransactionForm({ amount, currency: curr, occurredOn, payoutSplitPct: "", kind }, todayStr()));
+
   function submit() {
     setError(null);
-    const amt = Number(amount);
-    if (!amt || amt <= 0) {
-      setError("Enter an amount greater than zero.");
-      return;
-    }
+    if (!live.submit()) return;
+    const amt = Number(amount.trim().replace(/[,\s$€£₹]/g, ""));
     startTransition(async () => {
       const res = await createTransactionAction({
         firmId,
@@ -841,14 +880,14 @@ function QuickTransactionDialog({
               ))}
             </Select>
           </Field>
-          <Field label="Date" htmlFor={`${formId}-date`}>
-            <Input id={`${formId}-date`} type="date" value={occurredOn} onChange={(e) => setOccurredOn(e.target.value)} required />
+          <Field label="Date" htmlFor={`${formId}-date`} error={live.message("occurredOn", setOccurredOn)}>
+            <Input id={`${formId}-date`} type="date" value={occurredOn} onChange={(e) => setOccurredOn(e.target.value)} {...live.inputProps("occurredOn")} required />
           </Field>
-          <Field label="Amount" htmlFor={`${formId}-amount`}>
-            <Input id={`${formId}-amount`} type="number" min={0} step="any" value={amount} onChange={(e) => setAmount(e.target.value)} data-autofocus required />
+          <Field label="Amount" htmlFor={`${formId}-amount`} error={live.message("amount", setAmount)}>
+            <Input id={`${formId}-amount`} type="number" min={0} step="any" value={amount} onChange={(e) => setAmount(e.target.value)} {...live.inputProps("amount")} data-autofocus required />
           </Field>
-          <Field label="Currency" htmlFor={`${formId}-currency`}>
-            <Input id={`${formId}-currency`} value={curr} maxLength={3} onChange={(e) => setCurr(e.target.value.toUpperCase())} required />
+          <Field label="Currency" htmlFor={`${formId}-currency`} error={live.message("currency", setCurr)}>
+            <Input id={`${formId}-currency`} value={curr} maxLength={3} onChange={(e) => setCurr(e.target.value.toUpperCase())} {...live.inputProps("currency")} required />
           </Field>
           <Field label="Phase" htmlFor={`${formId}-phase`}>
             <Select id={`${formId}-phase`} value={phaseId} onChange={(e) => setPhaseId(e.target.value)}>
@@ -859,6 +898,7 @@ function QuickTransactionDialog({
             </Select>
           </Field>
         </div>
+        <ErrorSummary issues={live.visible} labels={TXN_FIELD_LABELS} fieldId={(key) => `${formId}-${key === "occurredOn" ? "date" : key}`} />
         <Field label="Notes" htmlFor={`${formId}-notes`}>
           <Textarea id={`${formId}-notes`} value={notes} onChange={(e) => setNotes(e.target.value)} rows={2} />
         </Field>

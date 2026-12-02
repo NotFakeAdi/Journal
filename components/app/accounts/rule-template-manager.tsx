@@ -5,8 +5,10 @@ import { useId, useState, useTransition } from "react";
 import { rulesSchema, type PhaseRules } from "@/lib/journal/calc/rules";
 import { ASSET_CLASS_LABELS, ASSET_CLASSES } from "@/lib/journal/constants";
 import { createRuleTemplateAction, deleteRuleTemplateAction, setRuleTemplateActiveAction, updateRuleTemplateAction } from "@/lib/journal/actions/rule-templates";
+import { validateRuleTemplateForm } from "@/lib/journal/account-subform-validation";
 import type { RuleTemplateRow } from "@/lib/journal/server/rule-templates";
 import { useToast } from "@/components/ui/toast";
+import { useLiveIssues } from "@/components/ui/field-issues";
 import { Badge, Button, ConfirmDialog, Dialog, EmptyState, Field, Input, Notice, Select, Textarea } from "@/components/ui/ui";
 import { RulesEditor } from "./rules-editor";
 
@@ -136,14 +138,17 @@ function TemplateFormDialog({
   const [notes, setNotes] = useState(initial?.notes ?? "");
   const [active, setActive] = useState(initial?.active ?? true);
   const [error, setError] = useState<{ field?: string; message: string } | null>(null);
+  const [rulesInvalid, setRulesInvalid] = useState(false);
+  const [attemptedSubmit, setAttemptedSubmit] = useState(false);
   const [pending, startTransition] = useTransition();
+
+  const live = useLiveIssues(validateRuleTemplateForm({ name }));
 
   function submit() {
     setError(null);
-    if (!name.trim()) {
-      setError({ field: "name", message: "Give the template a name." });
-      return;
-    }
+    setAttemptedSubmit(true);
+    if (!live.submit()) return;
+    if (rulesInvalid) return;
     const values = {
       name: name.trim(),
       firmId: firmId || null,
@@ -180,8 +185,8 @@ function TemplateFormDialog({
       <form id={formId} className="space-y-5" noValidate onSubmit={(e) => { e.preventDefault(); submit(); }}>
         {error && !error.field ? <Notice tone="error">{error.message}</Notice> : null}
         <div className="grid gap-4 sm:grid-cols-2">
-          <Field label="Name" htmlFor={`${formId}-name`} error={error?.field === "name" ? error.message : null}>
-            <Input id={`${formId}-name`} value={name} onChange={(e) => setName(e.target.value)} data-autofocus required />
+          <Field label="Name" htmlFor={`${formId}-name`} error={error?.field === "name" ? error.message : live.message("name", setName)}>
+            <Input id={`${formId}-name`} value={name} onChange={(e) => setName(e.target.value)} {...live.inputProps("name")} data-autofocus required />
           </Field>
           <Field label="Usual phase name" htmlFor={`${formId}-phase`} hint="E.g. “Phase 1”. Just a label for your reference.">
             <Input id={`${formId}-phase`} value={phaseName} onChange={(e) => setPhaseName(e.target.value)} />
@@ -203,7 +208,7 @@ function TemplateFormDialog({
             </Select>
           </Field>
         </div>
-        <RulesEditor value={rules} onChange={setRules} />
+        <RulesEditor value={rules} onChange={setRules} forceShowIssues={attemptedSubmit} onValidityChange={setRulesInvalid} />
         <Field label="Notes" htmlFor={`${formId}-notes`}>
           <Textarea id={`${formId}-notes`} value={notes} onChange={(e) => setNotes(e.target.value)} rows={2} />
         </Field>

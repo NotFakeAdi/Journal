@@ -1,10 +1,12 @@
 "use client";
 
-import { useMemo, useRef, useState, useTransition } from "react";
+import { useId, useMemo, useRef, useState, useTransition } from "react";
 import { useToast } from "@/components/ui/toast";
 import { Badge, Button, Field, Input, Select } from "@/components/ui/ui";
+import { ErrorSummary, useLiveIssues } from "@/components/ui/field-issues";
 import { commitImportAction, previewImportAction, type ImportPreview } from "@/lib/journal/actions/import";
 import { ASSET_CLASS_LABELS, type AssetClass } from "@/lib/journal/constants";
+import { checkSampleRows, validateImportMapping, type FieldIssue } from "@/lib/journal/config-validation";
 import { autoMapPreset, DATE_FORMATS, IMPORT_PRESETS, REQUIRED_FIELDS, TARGET_FIELD_LABELS, type DateFormat, type ImportPresetId, type TargetField } from "@/lib/journal/import/presets";
 import { parseCsv } from "@/lib/journal/import/csv";
 
@@ -13,13 +15,18 @@ const MAX_BYTES = 2 * 1024 * 1024;
 type AccountOption = { id: string; nickname: string; assetClass: AssetClass };
 type PhaseOption = { id: string; name: string; accountId: string };
 
+type WizardFieldKey = TargetField | "accountId";
+const WIZARD_FIELD_LABELS: Record<WizardFieldKey, string> = { ...TARGET_FIELD_LABELS, accountId: "Account" };
+
 export function ImportWizard({ accounts, phases }: { accounts: AccountOption[]; phases: PhaseOption[] }) {
   const toast = useToast();
+  const formId = useId();
   const fileRef = useRef<HTMLInputElement>(null);
   const [step, setStep] = useState<1 | 2 | 3>(1);
   const [filename, setFilename] = useState("");
   const [csvText, setCsvText] = useState("");
   const [headers, setHeaders] = useState<string[]>([]);
+  const [rows, setRows] = useState<string[][]>([]);
   const [assetClass, setAssetClass] = useState<AssetClass>("forex");
   const [accountId, setAccountId] = useState("");
   const [phaseId, setPhaseId] = useState("");
@@ -39,6 +46,16 @@ export function ImportWizard({ accounts, phases }: { accounts: AccountOption[]; 
       ? ["externalId", "symbol", "direction", "quantity", "openTime", "closeTime", "entryPrice", "exitPrice", "stopLoss", "takeProfit", "commission", "financing", "profit"]
       : ["externalId", "symbol", "direction", "quantity", "openTime", "closeTime", "entryPrice", "exitPrice", "stopLoss", "takeProfit", "commission", "financing", "profit"];
 
+  const mappingIssues = useMemo(() => validateImportMapping(mapping, headers, REQUIRED_FIELDS, TARGET_FIELD_LABELS), [mapping, headers]);
+  const wizardIssues: Partial<Record<WizardFieldKey, FieldIssue>> = { ...mappingIssues };
+  if (!accountId) wizardIssues.accountId = { message: "Choose an account." };
+  const live = useLiveIssues(wizardIssues);
+  const sampleRowIssues = useMemo(() => (headers.length ? checkSampleRows(headers, rows, mapping, dateFormat) : []), [headers, rows, mapping, dateFormat]);
+
+  function applyMappingSuggestion(field: TargetField, header: string) {
+    setMapping((m) => ({ ...m, [field]: header }));
+  }
+
   function handleFile(file: File) {
     if (file.size > MAX_BYTES) {
       toast.show("That file is larger than 2 MB. Split it and import in parts.", "error");
@@ -49,9 +66,11 @@ export function ImportWizard({ accounts, phases }: { accounts: AccountOption[]; 
       const text = String(reader.result ?? "");
       setCsvText(text);
       setFilename(file.name);
-      const { headers: h } = parseCsv(text);
+      const { headers: h, rows: r } = parseCsv(text);
       setHeaders(h);
+      setRows(r);
       setMapping(autoMapPreset(presetId, h));
+      live.reset();
       setStep(2);
     };
     reader.readAsText(file);
@@ -78,10 +97,7 @@ export function ImportWizard({ accounts, phases }: { accounts: AccountOption[]; 
   );
 
   function runPreview() {
-    if (!accountId) {
-      toast.show("Choose an account first.", "error");
-      return;
-    }
+    if (!live.submit()) return;
     startPreviewing(async () => {
       const res = await previewImportAction(wizardInput);
       if (!res.ok) {
@@ -109,9 +125,11 @@ export function ImportWizard({ accounts, phases }: { accounts: AccountOption[]; 
     setStep(1);
     setCsvText("");
     setHeaders([]);
+    setRows([]);
     setPreview(null);
     setResult(null);
     setFilename("");
+    live.reset();
     if (fileRef.current) fileRef.current.value = "";
   }
 
@@ -193,8 +211,13 @@ export function ImportWizard({ accounts, phases }: { accounts: AccountOption[]; 
                 ))}
               </Select>
             </Field>
-            <Field label="Account">
-              <Select value={accountId} onChange={(e) => { setAccountId(e.target.value); setPhaseId(""); }}>
+            <Field label="Account" htmlFor={`${formId}-accountId`} error={live.message("accountId")}>
+              <Select
+                id={`${formId}-accountId`}
+                value={accountId}
+                onChange={(e) => { setAccountId(e.target.value); setPhaseId(""); }}
+                {...live.inputProps("accountId")}
+              >
                 <option value="">Choose an account</option>
                 {accountsForClass.map((a) => (
                   <option key={a.id} value={a.id}>
@@ -213,8 +236,8 @@ export function ImportWizard({ accounts, phases }: { accounts: AccountOption[]; 
                 ))}
               </Select>
             </Field>
-            <Field label="Date format">
-              <Select value={dateFormat} onChange={(e) => setDateFormat(e.target.value as DateFormat)}>
+            <Field label="Date format" htmlFor={`${formId}-dateFormat`} hint={DATE_FORMATS.find((d) => d.id === dateFormat)?.example}>
+              <Select id={`${formId}-dateFormat`} value={dateFormat} onChange={(e) => setDateFormat(e.target.value as DateFormat)}>
                 {DATE_FORMATS.map((d) => (
                   <option key={d.id} value={d.id}>
                     {d.label}
@@ -222,8 +245,8 @@ export function ImportWizard({ accounts, phases }: { accounts: AccountOption[]; 
                 ))}
               </Select>
             </Field>
-            <Field label="File time zone" hint="IANA name, e.g. UTC, Europe/London.">
-              <Input value={timeZone} onChange={(e) => setTimeZone(e.target.value)} />
+            <Field label="File time zone" htmlFor={`${formId}-timeZone`} hint="IANA name, e.g. UTC, Europe/London.">
+              <Input id={`${formId}-timeZone`} value={timeZone} onChange={(e) => setTimeZone(e.target.value)} />
             </Field>
           </div>
 
@@ -231,12 +254,14 @@ export function ImportWizard({ accounts, phases }: { accounts: AccountOption[]; 
             <p className="label">Column mapping</p>
             <div className="mt-2 grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
               {fields.map((f) => (
-                <label key={f} className="flex flex-col gap-1 text-xs">
-                  <span className="meta">
-                    {TARGET_FIELD_LABELS[f]}
-                    {REQUIRED_FIELDS.includes(f) ? " *" : ""}
-                  </span>
-                  <Select value={mapping[f] ?? ""} onChange={(e) => setMapping((m) => ({ ...m, [f]: e.target.value || undefined }))}>
+                <Field
+                  key={f}
+                  label={`${TARGET_FIELD_LABELS[f]}${REQUIRED_FIELDS.includes(f) ? " *" : ""}`}
+                  htmlFor={`${formId}-map-${f}`}
+                  error={live.message(f, (header) => applyMappingSuggestion(f, header))}
+                  className="text-xs"
+                >
+                  <Select id={`${formId}-map-${f}`} value={mapping[f] ?? ""} onChange={(e) => setMapping((m) => ({ ...m, [f]: e.target.value || undefined }))} {...live.inputProps(f)}>
                     <option value="">Not in file</option>
                     {headers.map((h) => (
                       <option key={h} value={h}>
@@ -244,10 +269,28 @@ export function ImportWizard({ accounts, phases }: { accounts: AccountOption[]; 
                       </option>
                     ))}
                   </Select>
-                </label>
+                </Field>
               ))}
             </div>
           </div>
+
+          {sampleRowIssues.length ? (
+            <div className="border border-warning/40 bg-warning/5 p-3 text-xs text-ink-2">
+              <p className="mb-1 font-medium text-warning">
+                <span aria-hidden className="mr-1">△</span>
+                {sampleRowIssues.length} row{sampleRowIssues.length === 1 ? "" : "s"} in the first {Math.min(rows.length, 20)} would fail to import with this mapping and date format
+              </p>
+              {sampleRowIssues.slice(0, 10).map((issue, i) => (
+                <p key={i}>
+                  Row {issue.row}, {TARGET_FIELD_LABELS[issue.field]}: {issue.message}
+                </p>
+              ))}
+            </div>
+          ) : null}
+
+          {Object.keys(live.visible).length ? (
+            <ErrorSummary issues={live.visible} labels={WIZARD_FIELD_LABELS} fieldId={(k) => `${formId}-${k === "accountId" ? "accountId" : `map-${k}`}`} />
+          ) : null}
 
           <div className="flex gap-2">
             <Button variant="ghost" onClick={() => setStep(1)}>

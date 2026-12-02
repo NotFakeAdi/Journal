@@ -1,7 +1,7 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { useState, useTransition } from "react";
+import { useId, useState, useTransition } from "react";
 import {
   createCryptoInstrumentAction,
   createForexInstrumentAction,
@@ -13,8 +13,18 @@ import {
   updateForexInstrumentAction,
 } from "@/lib/journal/actions/instruments";
 import { CONTRACT_TYPES, CRYPTO_MARKET_TYPES, FOREX_PAIR_PRESETS, MARKET_TYPE_LABELS, QUANTITY_UNITS } from "@/lib/journal/constants";
+import {
+  CRYPTO_FIELD_LABELS,
+  FOREX_FIELD_LABELS,
+  parseForexSymbol,
+  validateCryptoInstrumentForm,
+  validateForexPairForm,
+  type CryptoFieldKey,
+  type ForexFieldKey,
+} from "@/lib/journal/config-validation";
 import { useToast } from "@/components/ui/toast";
 import { Badge, Button, Checkbox, ConfirmDialog, Dialog, Field, Input, Panel, Select } from "@/components/ui/ui";
+import { ErrorSummary, useLiveIssues } from "@/components/ui/field-issues";
 
 type Instrument = {
   id: string;
@@ -213,6 +223,7 @@ function ForexInstrumentPanel({ instruments }: { instruments: Instrument[] }) {
 function ForexInstrumentDialog({ instrument, existing, onClose }: { instrument: Instrument | null; existing: string[]; onClose: () => void }) {
   const router = useRouter();
   const toast = useToast();
+  const formId = useId();
   const [pending, startPending] = useTransition();
   const [error, setError] = useState<{ message: string; field?: string } | null>(null);
   const [form, setForm] = useState<ForexForm>(() =>
@@ -235,11 +246,24 @@ function ForexInstrumentDialog({ instrument, existing, onClose }: { instrument: 
       : blankForex,
   );
   const set = (patch: Partial<ForexForm>) => setForm((f) => ({ ...f, ...patch }));
-  const fieldError = (field: string) => (error?.field === field ? error.message : null);
+  const fieldId = (key: string) => `${formId}-${key}`;
   const available = FOREX_PAIR_PRESETS.filter((p) => !existing.includes(p.symbol));
+  const otherSymbols = existing.filter((s) => s.toUpperCase() !== instrument?.symbol.toUpperCase());
+  const live = useLiveIssues(validateForexPairForm(form, otherSymbols));
+  const fieldError = (field: ForexFieldKey) => (error?.field === field ? error.message : live.message(field, (v) => applySuggestion(field, v)));
+
+  function applySuggestion(field: ForexFieldKey, value: string) {
+    if (field === "symbol") {
+      const parsed = parseForexSymbol(value);
+      set(parsed ? { symbol: parsed.symbol, baseAsset: parsed.base, quoteCurrency: parsed.quote } : { symbol: value });
+      return;
+    }
+    set({ [field]: value } as Partial<ForexForm>);
+  }
 
   function save() {
     setError(null);
+    if (!live.submit()) return;
     const numOrNull = (v: string) => (v.trim() === "" ? null : Number(v));
     const payload = {
       symbol: form.symbol,
@@ -256,16 +280,11 @@ function ForexInstrumentDialog({ instrument, existing, onClose }: { instrument: 
       notes: form.notes,
       active: form.active,
     };
-    for (const [k, v] of Object.entries(payload)) {
-      if (typeof v === "number" && !Number.isFinite(v)) {
-        setError({ message: "Enter a number.", field: k });
-        return;
-      }
-    }
     startPending(async () => {
       const res = instrument ? await updateForexInstrumentAction(instrument.id, payload) : await createForexInstrumentAction(payload);
       if (!res.ok) {
         setError({ message: res.error, field: res.field });
+        if (!res.field) toast.show(res.error, "error");
         return;
       }
       toast.show(instrument ? `${form.symbol.toUpperCase()} saved` : `${form.symbol.toUpperCase()} added`, "success");
@@ -293,6 +312,11 @@ function ForexInstrumentDialog({ instrument, existing, onClose }: { instrument: 
       }
     >
       {error && !error.field ? <p className="mb-4 text-sm text-danger" role="alert">{error.message}</p> : null}
+      {Object.keys(live.visible).length ? (
+        <div className="mb-4">
+          <ErrorSummary issues={live.visible} labels={FOREX_FIELD_LABELS} fieldId={fieldId} />
+        </div>
+      ) : null}
       {!instrument && available.length ? (
         <div className="mb-5">
           <p className="label mb-2">Presets</p>
@@ -312,8 +336,9 @@ function ForexInstrumentDialog({ instrument, existing, onClose }: { instrument: 
         </div>
       ) : null}
       <div className="grid gap-4 sm:grid-cols-2">
-        <Field label="Base currency" error={fieldError("baseAsset")}>
+        <Field label="Base currency" htmlFor={fieldId("baseAsset")} error={fieldError("baseAsset")}>
           <Input
+            id={fieldId("baseAsset")}
             data-autofocus
             value={form.baseAsset}
             maxLength={3}
@@ -322,10 +347,12 @@ function ForexInstrumentDialog({ instrument, existing, onClose }: { instrument: 
               const base = e.target.value.toUpperCase();
               set({ baseAsset: base, symbol: `${base}${form.quoteCurrency}` });
             }}
+            {...live.inputProps("baseAsset")}
           />
         </Field>
-        <Field label="Quote currency" hint="P&L is worked out in this currency." error={fieldError("quoteCurrency")}>
+        <Field label="Quote currency" htmlFor={fieldId("quoteCurrency")} hint="P&L is worked out in this currency." error={fieldError("quoteCurrency")}>
           <Input
+            id={fieldId("quoteCurrency")}
             value={form.quoteCurrency}
             maxLength={3}
             className="font-mono uppercase"
@@ -333,34 +360,46 @@ function ForexInstrumentDialog({ instrument, existing, onClose }: { instrument: 
               const quote = e.target.value.toUpperCase();
               set({ quoteCurrency: quote, symbol: `${form.baseAsset}${quote}`, ...(quote.length === 3 && !instrument ? { pipSize: quote === "JPY" ? "0.01" : "0.0001", pricePrecision: quote === "JPY" ? "3" : "5" } : {}) });
             }}
+            {...live.inputProps("quoteCurrency")}
           />
         </Field>
-        <Field label="Symbol" hint="As your broker spells it without suffixes." error={fieldError("symbol")}>
-          <Input value={form.symbol} maxLength={6} className="font-mono uppercase" onChange={(e) => set({ symbol: e.target.value.toUpperCase() })} />
+        <Field label="Symbol" htmlFor={fieldId("symbol")} hint="As your broker spells it without suffixes — eur/usd, EUR-USD and eurusd all work." error={fieldError("symbol")}>
+          <Input
+            id={fieldId("symbol")}
+            value={form.symbol}
+            maxLength={9}
+            className="font-mono uppercase"
+            onChange={(e) => {
+              const raw = e.target.value.toUpperCase();
+              const parsed = parseForexSymbol(raw);
+              set(parsed ? { symbol: parsed.symbol, baseAsset: parsed.base, quoteCurrency: parsed.quote } : { symbol: raw });
+            }}
+            {...live.inputProps("symbol")}
+          />
         </Field>
-        <Field label="Display name">
-          <Input value={form.displayName} onChange={(e) => set({ displayName: e.target.value })} placeholder={form.baseAsset && form.quoteCurrency ? `${form.baseAsset}/${form.quoteCurrency}` : undefined} />
+        <Field label="Display name" htmlFor={fieldId("displayName")}>
+          <Input id={fieldId("displayName")} value={form.displayName} onChange={(e) => set({ displayName: e.target.value })} placeholder={form.baseAsset && form.quoteCurrency ? `${form.baseAsset}/${form.quoteCurrency}` : undefined} />
         </Field>
-        <Field label="Contract size" hint="Units of the base currency per standard lot." error={fieldError("contractSize")}>
-          <Input inputMode="decimal" value={form.contractSize} onChange={(e) => set({ contractSize: e.target.value })} />
+        <Field label="Contract size" htmlFor={fieldId("contractSize")} hint="Units of the base currency per standard lot." error={fieldError("contractSize")}>
+          <Input id={fieldId("contractSize")} inputMode="decimal" value={form.contractSize} onChange={(e) => set({ contractSize: e.target.value })} {...live.inputProps("contractSize")} />
         </Field>
-        <Field label="Pip size" hint="0.0001 for most pairs, 0.01 for JPY-quoted pairs." error={fieldError("pipSize")}>
-          <Input inputMode="decimal" value={form.pipSize} onChange={(e) => set({ pipSize: e.target.value })} />
+        <Field label="Pip size" htmlFor={fieldId("pipSize")} hint="0.0001 for most pairs, 0.01 for JPY-quoted pairs." error={fieldError("pipSize")}>
+          <Input id={fieldId("pipSize")} inputMode="decimal" value={form.pipSize} onChange={(e) => set({ pipSize: e.target.value })} {...live.inputProps("pipSize")} />
         </Field>
-        <Field label="Tick size" hint="Smallest price step (optional)." error={fieldError("tickSize")}>
-          <Input inputMode="decimal" value={form.tickSize} onChange={(e) => set({ tickSize: e.target.value })} />
+        <Field label="Tick size" htmlFor={fieldId("tickSize")} hint="Smallest price step (optional)." error={fieldError("tickSize")}>
+          <Input id={fieldId("tickSize")} inputMode="decimal" value={form.tickSize} onChange={(e) => set({ tickSize: e.target.value })} {...live.inputProps("tickSize")} />
         </Field>
-        <Field label="Price decimals" error={fieldError("pricePrecision")}>
-          <Input inputMode="numeric" value={form.pricePrecision} onChange={(e) => set({ pricePrecision: e.target.value })} />
+        <Field label="Price decimals" htmlFor={fieldId("pricePrecision")} error={fieldError("pricePrecision")}>
+          <Input id={fieldId("pricePrecision")} inputMode="numeric" value={form.pricePrecision} onChange={(e) => set({ pricePrecision: e.target.value })} {...live.inputProps("pricePrecision")} />
         </Field>
-        <Field label="Lot decimals" error={fieldError("quantityPrecision")}>
-          <Input inputMode="numeric" value={form.quantityPrecision} onChange={(e) => set({ quantityPrecision: e.target.value })} />
+        <Field label="Lot decimals" htmlFor={fieldId("quantityPrecision")} error={fieldError("quantityPrecision")}>
+          <Input id={fieldId("quantityPrecision")} inputMode="numeric" value={form.quantityPrecision} onChange={(e) => set({ quantityPrecision: e.target.value })} {...live.inputProps("quantityPrecision")} />
         </Field>
-        <Field label="Minimum size (lots)" error={fieldError("minQuantity")}>
-          <Input inputMode="decimal" value={form.minQuantity} onChange={(e) => set({ minQuantity: e.target.value })} />
+        <Field label="Minimum size (lots)" htmlFor={fieldId("minQuantity")} error={fieldError("minQuantity")}>
+          <Input id={fieldId("minQuantity")} inputMode="decimal" value={form.minQuantity} onChange={(e) => set({ minQuantity: e.target.value })} {...live.inputProps("minQuantity")} />
         </Field>
-        <Field label="Commission per lot" hint="Round-turn, in the account currency. Prefills new trades." error={fieldError("commissionPerLot")}>
-          <Input inputMode="decimal" value={form.commissionPerLot} onChange={(e) => set({ commissionPerLot: e.target.value })} />
+        <Field label="Commission per lot" htmlFor={fieldId("commissionPerLot")} hint="Round-turn, in the account currency. Prefills new trades." error={fieldError("commissionPerLot")}>
+          <Input id={fieldId("commissionPerLot")} inputMode="decimal" value={form.commissionPerLot} onChange={(e) => set({ commissionPerLot: e.target.value })} {...live.inputProps("commissionPerLot")} />
         </Field>
       </div>
       <div className="mt-4">
@@ -502,6 +541,8 @@ function CryptoInstrumentPanel({ instruments }: { instruments: Instrument[] }) {
 function CryptoInstrumentDialog({ instrument, onClose }: { instrument: Instrument | null; onClose: () => void }) {
   const router = useRouter();
   const toast = useToast();
+  const formId = useId();
+  const [error, setError] = useState<{ message: string; field?: string } | null>(null);
   const [form, setForm] = useState(
     instrument
       ? {
@@ -518,21 +559,26 @@ function CryptoInstrumentDialog({ instrument, onClose }: { instrument: Instrumen
           quantityPrecision: String(instrument.quantityPrecision),
           minQuantity: instrument.minQuantity != null ? String(instrument.minQuantity) : "",
           quantityUnit: instrument.quantityUnit,
-          // Stored as fractions; the dialog edits percentages.
-          makerFeeRate: instrument.makerFeeRate != null ? String(Number((instrument.makerFeeRate * 100).toPrecision(10))) : "",
-          takerFeeRate: instrument.takerFeeRate != null ? String(Number((instrument.takerFeeRate * 100).toPrecision(10))) : "",
-          marginRate: instrument.marginRate != null ? String(Number((instrument.marginRate * 100).toPrecision(10))) : "",
+          // Stored, and edited here, as fractions: 0.0005 = 0.05%.
+          makerFeeRate: instrument.makerFeeRate != null ? String(instrument.makerFeeRate) : "",
+          takerFeeRate: instrument.takerFeeRate != null ? String(instrument.takerFeeRate) : "",
+          marginRate: instrument.marginRate != null ? String(instrument.marginRate) : "",
           notes: instrument.notes,
           active: instrument.active,
         }
       : blankCrypto,
   );
   const [pending, startPending] = useTransition();
+  const fieldId = (key: string) => `${formId}-${key}`;
+  const live = useLiveIssues(validateCryptoInstrumentForm(form));
+  const fieldError = (field: CryptoFieldKey) => (error?.field === field ? error.message : live.message(field, (v) => setForm((f) => ({ ...f, [field]: v }))));
 
   const contractHint =
     form.contractType === "inverse" ? "USD value per contract for inverse contracts." : "Units of the base asset per contract for linear contracts.";
 
   function save() {
+    setError(null);
+    if (!live.submit()) return;
     startPending(async () => {
       const payload = {
         symbol: form.symbol,
@@ -548,15 +594,16 @@ function CryptoInstrumentDialog({ instrument, onClose }: { instrument: Instrumen
         quantityPrecision: Number(form.quantityPrecision),
         minQuantity: form.minQuantity ? Number(form.minQuantity) : null,
         quantityUnit: form.quantityUnit as (typeof QUANTITY_UNITS)[number],
-        makerFeeRate: form.makerFeeRate ? Number(form.makerFeeRate) / 100 : null,
-        takerFeeRate: form.takerFeeRate ? Number(form.takerFeeRate) / 100 : null,
-        marginRate: form.marginRate ? Number(form.marginRate) / 100 : null,
+        makerFeeRate: form.makerFeeRate ? Number(form.makerFeeRate) : null,
+        takerFeeRate: form.takerFeeRate ? Number(form.takerFeeRate) : null,
+        marginRate: form.marginRate ? Number(form.marginRate) : null,
         notes: form.notes,
         active: form.active,
       };
       const res = instrument ? await updateCryptoInstrumentAction(instrument.id, payload) : await createCryptoInstrumentAction(payload);
       if (!res.ok) {
-        toast.show(res.error, "error");
+        setError({ message: res.error, field: res.field });
+        if (!res.field) toast.show(res.error, "error");
         return;
       }
       toast.show(instrument ? "Saved" : "Added", "success");
@@ -582,21 +629,27 @@ function CryptoInstrumentDialog({ instrument, onClose }: { instrument: Instrumen
         </>
       }
     >
+      {error && !error.field ? <p className="mb-4 text-sm text-danger" role="alert">{error.message}</p> : null}
+      {Object.keys(live.visible).length ? (
+        <div className="mb-4">
+          <ErrorSummary issues={live.visible} labels={CRYPTO_FIELD_LABELS} fieldId={fieldId} />
+        </div>
+      ) : null}
       <div className="grid gap-4 sm:grid-cols-2">
-        <Field label="Symbol">
-          <Input data-autofocus value={form.symbol} onChange={(e) => setForm((f) => ({ ...f, symbol: e.target.value }))} />
+        <Field label="Symbol" htmlFor={fieldId("symbol")} error={fieldError("symbol")}>
+          <Input id={fieldId("symbol")} data-autofocus value={form.symbol} onChange={(e) => setForm((f) => ({ ...f, symbol: e.target.value }))} {...live.inputProps("symbol")} />
         </Field>
-        <Field label="Display name">
-          <Input value={form.displayName} onChange={(e) => setForm((f) => ({ ...f, displayName: e.target.value }))} />
+        <Field label="Display name" htmlFor={fieldId("displayName")}>
+          <Input id={fieldId("displayName")} value={form.displayName} onChange={(e) => setForm((f) => ({ ...f, displayName: e.target.value }))} />
         </Field>
-        <Field label="Base asset">
-          <Input value={form.baseAsset} onChange={(e) => setForm((f) => ({ ...f, baseAsset: e.target.value }))} />
+        <Field label="Base asset" htmlFor={fieldId("baseAsset")}>
+          <Input id={fieldId("baseAsset")} value={form.baseAsset} onChange={(e) => setForm((f) => ({ ...f, baseAsset: e.target.value }))} />
         </Field>
-        <Field label="Quote currency">
-          <Input value={form.quoteCurrency} onChange={(e) => setForm((f) => ({ ...f, quoteCurrency: e.target.value }))} />
+        <Field label="Quote currency" htmlFor={fieldId("quoteCurrency")}>
+          <Input id={fieldId("quoteCurrency")} value={form.quoteCurrency} onChange={(e) => setForm((f) => ({ ...f, quoteCurrency: e.target.value }))} />
         </Field>
-        <Field label="Market type">
-          <Select value={form.marketType} onChange={(e) => setForm((f) => ({ ...f, marketType: e.target.value }))}>
+        <Field label="Market type" htmlFor={fieldId("marketType")}>
+          <Select id={fieldId("marketType")} value={form.marketType} onChange={(e) => setForm((f) => ({ ...f, marketType: e.target.value }))}>
             {CRYPTO_MARKET_TYPES.map((m) => (
               <option key={m} value={m}>
                 {MARKET_TYPE_LABELS[m]}
@@ -604,8 +657,8 @@ function CryptoInstrumentDialog({ instrument, onClose }: { instrument: Instrumen
             ))}
           </Select>
         </Field>
-        <Field label="Contract type">
-          <Select value={form.contractType} onChange={(e) => setForm((f) => ({ ...f, contractType: e.target.value as "linear" | "inverse" }))}>
+        <Field label="Contract type" htmlFor={fieldId("contractType")}>
+          <Select id={fieldId("contractType")} value={form.contractType} onChange={(e) => setForm((f) => ({ ...f, contractType: e.target.value as "linear" | "inverse" }))}>
             {CONTRACT_TYPES.map((c) => (
               <option key={c} value={c}>
                 {c}
@@ -613,26 +666,26 @@ function CryptoInstrumentDialog({ instrument, onClose }: { instrument: Instrumen
             ))}
           </Select>
         </Field>
-        <Field label="Settlement currency">
-          <Input value={form.settlementCurrency} onChange={(e) => setForm((f) => ({ ...f, settlementCurrency: e.target.value }))} />
+        <Field label="Settlement currency" htmlFor={fieldId("settlementCurrency")} hint={form.contractType === "inverse" ? "Inverse contracts settle in the base asset." : undefined} error={fieldError("settlementCurrency")}>
+          <Input id={fieldId("settlementCurrency")} value={form.settlementCurrency} onChange={(e) => setForm((f) => ({ ...f, settlementCurrency: e.target.value }))} {...live.inputProps("settlementCurrency")} />
         </Field>
-        <Field label="Contract size" hint={contractHint}>
-          <Input value={form.contractSize} onChange={(e) => setForm((f) => ({ ...f, contractSize: e.target.value }))} />
+        <Field label="Contract size" htmlFor={fieldId("contractSize")} hint={contractHint} error={fieldError("contractSize")}>
+          <Input id={fieldId("contractSize")} value={form.contractSize} onChange={(e) => setForm((f) => ({ ...f, contractSize: e.target.value }))} {...live.inputProps("contractSize")} />
         </Field>
-        <Field label="Tick size">
-          <Input value={form.tickSize} onChange={(e) => setForm((f) => ({ ...f, tickSize: e.target.value }))} />
+        <Field label="Tick size" htmlFor={fieldId("tickSize")} error={fieldError("tickSize")}>
+          <Input id={fieldId("tickSize")} value={form.tickSize} onChange={(e) => setForm((f) => ({ ...f, tickSize: e.target.value }))} {...live.inputProps("tickSize")} />
         </Field>
-        <Field label="Price precision">
-          <Input value={form.pricePrecision} onChange={(e) => setForm((f) => ({ ...f, pricePrecision: e.target.value }))} />
+        <Field label="Price precision" htmlFor={fieldId("pricePrecision")} error={fieldError("pricePrecision")}>
+          <Input id={fieldId("pricePrecision")} value={form.pricePrecision} onChange={(e) => setForm((f) => ({ ...f, pricePrecision: e.target.value }))} {...live.inputProps("pricePrecision")} />
         </Field>
-        <Field label="Quantity precision">
-          <Input value={form.quantityPrecision} onChange={(e) => setForm((f) => ({ ...f, quantityPrecision: e.target.value }))} />
+        <Field label="Quantity precision" htmlFor={fieldId("quantityPrecision")} error={fieldError("quantityPrecision")}>
+          <Input id={fieldId("quantityPrecision")} value={form.quantityPrecision} onChange={(e) => setForm((f) => ({ ...f, quantityPrecision: e.target.value }))} {...live.inputProps("quantityPrecision")} />
         </Field>
-        <Field label="Minimum quantity">
-          <Input value={form.minQuantity} onChange={(e) => setForm((f) => ({ ...f, minQuantity: e.target.value }))} />
+        <Field label="Minimum quantity" htmlFor={fieldId("minQuantity")} error={fieldError("minQuantity")}>
+          <Input id={fieldId("minQuantity")} value={form.minQuantity} onChange={(e) => setForm((f) => ({ ...f, minQuantity: e.target.value }))} {...live.inputProps("minQuantity")} />
         </Field>
-        <Field label="Quantity unit">
-          <Select value={form.quantityUnit} onChange={(e) => setForm((f) => ({ ...f, quantityUnit: e.target.value }))}>
+        <Field label="Quantity unit" htmlFor={fieldId("quantityUnit")}>
+          <Select id={fieldId("quantityUnit")} value={form.quantityUnit} onChange={(e) => setForm((f) => ({ ...f, quantityUnit: e.target.value }))}>
             {QUANTITY_UNITS.map((u) => (
               <option key={u} value={u}>
                 {u}
@@ -640,19 +693,19 @@ function CryptoInstrumentDialog({ instrument, onClose }: { instrument: Instrumen
             ))}
           </Select>
         </Field>
-        <Field label="Maker fee %">
-          <Input value={form.makerFeeRate} onChange={(e) => setForm((f) => ({ ...f, makerFeeRate: e.target.value }))} />
+        <Field label="Maker fee rate" htmlFor={fieldId("makerFeeRate")} hint="A fraction, e.g. 0.0005 for 0.05%." error={fieldError("makerFeeRate")}>
+          <Input id={fieldId("makerFeeRate")} value={form.makerFeeRate} onChange={(e) => setForm((f) => ({ ...f, makerFeeRate: e.target.value }))} {...live.inputProps("makerFeeRate")} />
         </Field>
-        <Field label="Taker fee %">
-          <Input value={form.takerFeeRate} onChange={(e) => setForm((f) => ({ ...f, takerFeeRate: e.target.value }))} />
+        <Field label="Taker fee rate" htmlFor={fieldId("takerFeeRate")} hint="A fraction, e.g. 0.0005 for 0.05%." error={fieldError("takerFeeRate")}>
+          <Input id={fieldId("takerFeeRate")} value={form.takerFeeRate} onChange={(e) => setForm((f) => ({ ...f, takerFeeRate: e.target.value }))} {...live.inputProps("takerFeeRate")} />
         </Field>
-        <Field label="Margin rate %" hint="Initial margin as % of notional, where the venue publishes one.">
-          <Input value={form.marginRate} onChange={(e) => setForm((f) => ({ ...f, marginRate: e.target.value }))} />
+        <Field label="Margin rate" htmlFor={fieldId("marginRate")} hint="Initial margin as a fraction of notional, where the venue publishes one (e.g. 0.01 for 1%)." error={fieldError("marginRate")}>
+          <Input id={fieldId("marginRate")} value={form.marginRate} onChange={(e) => setForm((f) => ({ ...f, marginRate: e.target.value }))} {...live.inputProps("marginRate")} />
         </Field>
       </div>
       <div className="mt-4">
-        <Field label="Notes">
-          <Input value={form.notes} onChange={(e) => setForm((f) => ({ ...f, notes: e.target.value }))} />
+        <Field label="Notes" htmlFor={fieldId("notes")}>
+          <Input id={fieldId("notes")} value={form.notes} onChange={(e) => setForm((f) => ({ ...f, notes: e.target.value }))} />
         </Field>
       </div>
       <div className="mt-4">

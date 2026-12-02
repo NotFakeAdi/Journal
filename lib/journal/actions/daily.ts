@@ -5,6 +5,7 @@ import { z } from "zod";
 import { db, schema } from "@/db";
 import { requireOwner } from "@/lib/auth/dal";
 import { ASSET_CLASSES, PLAN_FOLLOWED } from "../constants";
+import { isDateKey } from "../reports";
 import { type ActionResult, failure, invalidateJournal, logJournal } from "../server/common";
 
 /**
@@ -14,7 +15,7 @@ import { type ActionResult, failure, invalidateJournal, logJournal } from "../se
  */
 const dailyInput = z.object({
   assetClass: z.enum(ASSET_CLASSES),
-  journalDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Pick a date."),
+  journalDate: z.string().refine(isDateKey, "Enter a real date."),
   marketOutlook: z.string().trim().max(5000).default(""),
   preMarketPlan: z.string().trim().max(5000).default(""),
   htfBias: z.string().trim().max(2000).default(""),

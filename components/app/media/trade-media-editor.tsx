@@ -1,7 +1,7 @@
 "use client";
 
 /* eslint-disable @next/next/no-img-element -- private /media/<id> thumbnails, served with an owner check, not via next/image */
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { Lightbox } from "@/components/motion/lightbox";
 import { MediaPickerDialog } from "@/components/ui/media-picker";
 import { useToast } from "@/components/ui/toast";
@@ -11,6 +11,8 @@ import type { MediaItem } from "@/lib/media/service";
 import { ACCEPTED_IMAGE_TYPES, uploadImage } from "@/lib/media/upload-client";
 
 export type TradeMediaEntry = { mediaId: string; kind: TradeMediaKind; caption: string; position: number };
+/** Live-validation props for one screenshot input (id, red/amber/green state, touch-on-type); see components/ui/field-issues. */
+export type MediaFieldProps = { id?: string; "aria-invalid"?: true; "data-field-state"?: string; onBlur?: () => void; onInput?: () => void };
 
 const ACCEPTED = new Set(ACCEPTED_IMAGE_TYPES.split(","));
 
@@ -36,11 +38,17 @@ export function TradeMediaEditor({
   onChange,
   mediaMap,
   onMediaLoaded,
+  fieldProps,
+  fieldMessage,
 }: {
   value: TradeMediaEntry[];
   onChange: (next: TradeMediaEntry[]) => void;
   mediaMap: Record<string, MediaItem>;
   onMediaLoaded: (items: MediaItem[]) => void;
+  /** Optional live validation: props for row i's kind/caption input… */
+  fieldProps?: (index: number, field: "kind" | "caption") => MediaFieldProps;
+  /** …and the message under it (what's wrong, with a one-click fix). */
+  fieldMessage?: (index: number, field: "kind" | "caption") => ReactNode;
 }) {
   const toast = useToast();
   const fileRef = useRef<HTMLInputElement>(null);
@@ -232,7 +240,7 @@ export function TradeMediaEditor({
                 </button>
                 <div className="grid grid-cols-[auto_1fr] items-center gap-2">
                   <span className="meta tabular">{i + 1}</span>
-                  <Select aria-label="Screenshot kind" value={m.kind} onChange={(e) => update(i, { kind: e.target.value as TradeMediaKind })}>
+                  <Select {...fieldProps?.(i, "kind")} aria-label={`Screenshot ${i + 1} kind`} value={m.kind} onChange={(e) => update(i, { kind: e.target.value as TradeMediaKind })}>
                     {MEDIA_KINDS.map((k) => (
                       <option key={k} value={k}>
                         {MEDIA_KIND_LABELS[k]}
@@ -240,7 +248,17 @@ export function TradeMediaEditor({
                     ))}
                   </Select>
                 </div>
-                <Input aria-label="Caption" placeholder="Caption" maxLength={200} value={m.caption} onChange={(e) => update(i, { caption: e.target.value })} />
+                {fieldMessage?.(i, "kind") ? <div className="text-[0.75rem] leading-snug">{fieldMessage(i, "kind")}</div> : null}
+                <Input
+                  {...fieldProps?.(i, "caption")}
+                  aria-label={`Screenshot ${i + 1} caption`}
+                  placeholder="Caption"
+                  maxLength={200}
+                  value={m.caption}
+                  onChange={(e) => update(i, { caption: e.target.value })}
+                />
+                {fieldMessage?.(i, "caption") ? <div className="text-[0.75rem] leading-snug">{fieldMessage(i, "caption")}</div> : null}
+                {m.caption.length >= 180 ? <p className="text-right text-[0.75rem] tabular text-muted">{m.caption.length}/200</p> : null}
                 <div className="flex flex-wrap justify-between gap-1">
                   <div className="flex gap-1">
                     <Button size="sm" variant="ghost" disabled={i === 0} onClick={() => move(i, i - 1)} aria-label="Move earlier">

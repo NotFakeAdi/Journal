@@ -1,11 +1,13 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { useState, useTransition } from "react";
+import { useId, useState, useTransition } from "react";
 import { createMistakeTagAction, deleteMistakeTagAction, updateMistakeTagAction } from "@/lib/journal/actions/tags";
+import { MISTAKE_FIELD_LABELS, validateMistakeTagForm } from "@/lib/journal/config-validation";
 import type { MistakeTagStats } from "@/lib/journal/server/tags";
 import { useToast } from "@/components/ui/toast";
 import { Badge, Button, Checkbox, ConfirmDialog, Dialog, Field, Input, Panel, Textarea } from "@/components/ui/ui";
+import { ErrorSummary, useLiveIssues } from "@/components/ui/field-issues";
 
 export type MistakeTagRow = { id: string; name: string; description: string; active: boolean; stats: MistakeTagStats };
 
@@ -85,7 +87,7 @@ export function MistakeTagManager({ tags }: { tags: MistakeTagRow[] }) {
         <p className="text-sm text-muted">No mistake tags yet.</p>
       )}
 
-      {editing ? <MistakeTagDialog tag={editing === "new" ? null : editing} onClose={() => setEditing(null)} /> : null}
+      {editing ? <MistakeTagDialog tag={editing === "new" ? null : editing} existing={tags} onClose={() => setEditing(null)} /> : null}
       <ConfirmDialog
         open={!!deleting}
         onClose={() => setDeleting(null)}
@@ -99,17 +101,24 @@ export function MistakeTagManager({ tags }: { tags: MistakeTagRow[] }) {
   );
 }
 
-function MistakeTagDialog({ tag, onClose }: { tag: MistakeTagRow | null; onClose: () => void }) {
+function MistakeTagDialog({ tag, existing, onClose }: { tag: MistakeTagRow | null; existing: MistakeTagRow[]; onClose: () => void }) {
   const router = useRouter();
   const toast = useToast();
+  const formId = useId();
+  const [error, setError] = useState<{ message: string; field?: string } | null>(null);
   const [form, setForm] = useState({ name: tag?.name ?? "", description: tag?.description ?? "", active: tag?.active ?? true });
   const [pending, startPending] = useTransition();
+  const fieldId = (key: string) => `${formId}-${key}`;
+  const live = useLiveIssues(validateMistakeTagForm(form, existing, tag?.id));
 
   function save() {
+    setError(null);
+    if (!live.submit()) return;
     startPending(async () => {
       const res = tag ? await updateMistakeTagAction(tag.id, form) : await createMistakeTagAction(form);
       if (!res.ok) {
-        toast.show(res.error, "error");
+        setError({ message: res.error, field: res.field });
+        if (!res.field) toast.show(res.error, "error");
         return;
       }
       toast.show(tag ? "Saved" : "Created", "success");
@@ -134,12 +143,18 @@ function MistakeTagDialog({ tag, onClose }: { tag: MistakeTagRow | null; onClose
         </>
       }
     >
+      {error && !error.field ? <p className="mb-4 text-sm text-danger" role="alert">{error.message}</p> : null}
+      {Object.keys(live.visible).length ? (
+        <div className="mb-4">
+          <ErrorSummary issues={live.visible} labels={MISTAKE_FIELD_LABELS} fieldId={fieldId} />
+        </div>
+      ) : null}
       <div className="space-y-4">
-        <Field label="Name">
-          <Input data-autofocus value={form.name} onChange={(e) => setForm((f) => ({ ...f, name: e.target.value }))} />
+        <Field label="Name" htmlFor={fieldId("name")} error={error?.field === "name" ? error.message : live.message("name", (v) => setForm((f) => ({ ...f, name: v })))}>
+          <Input id={fieldId("name")} data-autofocus value={form.name} onChange={(e) => setForm((f) => ({ ...f, name: e.target.value }))} {...live.inputProps("name")} />
         </Field>
-        <Field label="Description">
-          <Textarea value={form.description} onChange={(e) => setForm((f) => ({ ...f, description: e.target.value }))} />
+        <Field label="Description" htmlFor={fieldId("description")}>
+          <Textarea id={fieldId("description")} value={form.description} onChange={(e) => setForm((f) => ({ ...f, description: e.target.value }))} />
         </Field>
         <Checkbox label="Active" checked={form.active} onChange={(e) => setForm((f) => ({ ...f, active: e.target.checked }))} />
       </div>

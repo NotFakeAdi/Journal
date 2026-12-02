@@ -4,11 +4,15 @@
 import { useRouter } from "next/navigation";
 import { useId, useState, useTransition } from "react";
 import { createFirmAction, deleteFirmAction, setFirmActiveAction, updateFirmAction } from "@/lib/journal/actions/firms";
+import { validateFirmForm, type FirmFieldKey } from "@/lib/journal/account-subform-validation";
 import type { FirmRow } from "@/lib/journal/server/firms";
 import { MediaPickerDialog } from "@/components/ui/media-picker";
 import type { MediaItem } from "@/lib/media/service";
 import { useToast } from "@/components/ui/toast";
+import { ErrorSummary, useLiveIssues } from "@/components/ui/field-issues";
 import { Badge, Button, cx, ConfirmDialog, Dialog, EmptyState, Field, Input, Notice, Textarea } from "@/components/ui/ui";
+
+const FIRM_FIELD_LABELS: Record<FirmFieldKey, string> = { name: "Name", website: "Website" };
 
 export function FirmManager({ firms }: { firms: FirmRow[] }) {
   const router = useRouter();
@@ -120,7 +124,9 @@ export function FirmManager({ firms }: { firms: FirmRow[] }) {
         <FirmFormDialog
           key={editing === "new" ? "new" : editing.id}
           initial={editing === "new" ? null : editing}
+          firms={firms}
           onClose={() => setEditing(null)}
+          onOpenExisting={(firm) => setEditing(firm)}
           onSaved={(name) => {
             toast.show(editing === "new" ? `Added "${name}"` : `Saved "${name}"`, "success");
             setEditing(null);
@@ -160,7 +166,19 @@ export function FirmManager({ firms }: { firms: FirmRow[] }) {
   );
 }
 
-function FirmFormDialog({ initial, onClose, onSaved }: { initial: FirmRow | null; onClose: () => void; onSaved: (name: string) => void }) {
+function FirmFormDialog({
+  initial,
+  firms,
+  onClose,
+  onOpenExisting,
+  onSaved,
+}: {
+  initial: FirmRow | null;
+  firms: FirmRow[];
+  onClose: () => void;
+  onOpenExisting: (firm: FirmRow) => void;
+  onSaved: (name: string) => void;
+}) {
   const toast = useToast();
   const formId = useId();
   const [name, setName] = useState(initial?.name ?? "");
@@ -171,20 +189,29 @@ function FirmFormDialog({ initial, onClose, onSaved }: { initial: FirmRow | null
   const [logoId, setLogoId] = useState<string | null>(initial?.logoId ?? null);
   const [logoUrl, setLogoUrl] = useState<string | null>(initial?.logoUrl ?? null);
   const [pickerOpen, setPickerOpen] = useState(false);
-  const [error, setError] = useState<{ field?: string; message: string } | null>(null);
+  const [serverError, setServerError] = useState<{ field?: string; message: string } | null>(null);
   const [pending, startTransition] = useTransition();
 
-  function submit() {
-    setError(null);
-    if (!name.trim()) {
-      setError({ field: "name", message: "Give the firm a name." });
+  const issues = validateFirmForm({ name, website }, firms, initial?.id ?? null);
+  const live = useLiveIssues(issues);
+
+  function applyName(value: string) {
+    const dup = firms.find((f) => f.id === value);
+    if (dup) {
+      onOpenExisting(dup);
       return;
     }
+    setName(value);
+  }
+
+  function submit() {
+    setServerError(null);
+    if (!live.submit()) return;
     const values = { name: name.trim(), website: website.trim(), description: description.trim(), notes: notes.trim(), active, logoId };
     startTransition(async () => {
       const res = initial ? await updateFirmAction(initial.id, values) : await createFirmAction(values);
       if (!res.ok) {
-        setError({ field: res.field, message: res.error });
+        setServerError({ field: res.field, message: res.error });
         if (!res.field) toast.show(res.error, "error");
         return;
       }
@@ -205,13 +232,14 @@ function FirmFormDialog({ initial, onClose, onSaved }: { initial: FirmRow | null
       }
     >
       <form id={formId} className="space-y-5" noValidate onSubmit={(e) => { e.preventDefault(); submit(); }}>
-        {error && !error.field ? <Notice tone="error">{error.message}</Notice> : null}
-        <Field label="Name" htmlFor={`${formId}-name`} error={error?.field === "name" ? error.message : null}>
-          <Input id={`${formId}-name`} value={name} onChange={(e) => setName(e.target.value)} data-autofocus required />
+        {serverError && !serverError.field ? <Notice tone="error">{serverError.message}</Notice> : null}
+        <Field label="Name" htmlFor={`${formId}-name`} error={serverError?.field === "name" ? serverError.message : live.message("name", applyName)}>
+          <Input id={`${formId}-name`} value={name} onChange={(e) => setName(e.target.value)} {...live.inputProps("name")} data-autofocus required />
         </Field>
-        <Field label="Website" htmlFor={`${formId}-site`} hint="Optional, e.g. https://example.com">
-          <Input id={`${formId}-site`} type="url" value={website} onChange={(e) => setWebsite(e.target.value)} placeholder="https://" />
+        <Field label="Website" htmlFor={`${formId}-site`} hint="Optional, e.g. https://example.com" error={serverError?.field === "website" ? serverError.message : live.message("website", setWebsite)}>
+          <Input id={`${formId}-site`} type="url" value={website} onChange={(e) => setWebsite(e.target.value)} {...live.inputProps("website")} placeholder="https://" />
         </Field>
+        <ErrorSummary issues={live.visible} labels={FIRM_FIELD_LABELS} fieldId={(key) => `${formId}-${key === "website" ? "site" : key}`} />
         <Field label="Logo">
           <div className="flex items-center gap-3">
             {logoUrl ? <img src={logoUrl} alt="" className="size-14 bg-paper-2 object-cover" /> : <span className="flex size-14 items-center justify-center bg-paper-2 text-muted">—</span>}

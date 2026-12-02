@@ -80,6 +80,7 @@ async function Content({ searchParams }: { searchParams: PageProps<"/search">["s
         <input
           type="search"
           name="q"
+          id="search-query"
           defaultValue={q}
           placeholder="Search everything…"
           aria-label="Search query"
@@ -91,6 +92,25 @@ async function Content({ searchParams }: { searchParams: PageProps<"/search">["s
           Search
         </button>
       </form>
+      {/* Live, client-only note (search itself is a plain GET form) — no framework needed for one input listener. */}
+      <p id="search-query-note" hidden aria-live="polite" className="-mt-4 text-[0.8125rem] text-muted">
+        Type at least 2 characters for a useful search.
+      </p>
+      <script
+        dangerouslySetInnerHTML={{
+          __html: `(function(){
+  var input = document.getElementById("search-query");
+  var note = document.getElementById("search-query-note");
+  if (!input || !note) return;
+  function update() {
+    var len = input.value.trim().length;
+    note.hidden = !(len > 0 && len < 2);
+  }
+  input.addEventListener("input", update);
+  update();
+})();`,
+        }}
+      />
 
       <TabBar items={tabs} />
 

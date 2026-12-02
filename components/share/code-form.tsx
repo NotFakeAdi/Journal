@@ -1,15 +1,21 @@
 "use client";
 
-import { useActionState, useId } from "react";
+import { useActionState, useId, useState } from "react";
 import { useFormStatus } from "react-dom";
+import { ACCESS_CODE_MIN_LENGTH } from "@/lib/journal/settings-validation";
 import { LockIcon } from "./entrance";
 
 type CodeState = { error: string | null; at?: number };
 
 /**
  * One-field access-code form used by the owner entrance and the guest
- * entrance. The check happens in a Server Action; this only collects the
- * code and shows the pending pulse and the error.
+ * entrance. The check happens in a Server Action, which always returns the
+ * same uniform message on a bad code — this never second-guesses that, but
+ * does show a live "enter at least N characters" note while typing, since
+ * that reveals nothing a guesser does not already know (the length rule is
+ * public: it's printed right here). The input stays uncontrolled; only its
+ * length is tracked, so typing, IME composition and password managers are
+ * unaffected.
  */
 export function CodeForm({
   action,
@@ -25,8 +31,11 @@ export function CodeForm({
   autoComplete?: string;
 }) {
   const [state, formAction] = useActionState(action, { error: null });
+  const [length, setLength] = useState(0);
   const id = useId();
   const errorId = `${id}-error`;
+  const hintId = `${id}-hint`;
+  const short = length > 0 && length < ACCESS_CODE_MIN_LENGTH;
 
   return (
     <form action={formAction} className="mt-8" noValidate>
@@ -34,7 +43,14 @@ export function CodeForm({
       <label htmlFor={id} className="sr-only">
         {label}
       </label>
-      <Field id={id} errorId={state.error ? errorId : undefined} autoComplete={autoComplete} label={label} submitLabel={submitLabel} />
+      <Field
+        id={id}
+        errorId={state.error ? errorId : short ? hintId : undefined}
+        autoComplete={autoComplete}
+        label={label}
+        submitLabel={submitLabel}
+        onLengthChange={setLength}
+      />
       <div className="mt-3 min-h-6" aria-live="polite">
         {state.error ? (
           <p
@@ -45,13 +61,31 @@ export function CodeForm({
           >
             {state.error}
           </p>
+        ) : short ? (
+          <p id={hintId} className="text-[0.8125rem] text-graphite-500">
+            Enter at least {ACCESS_CODE_MIN_LENGTH} characters.
+          </p>
         ) : null}
       </div>
     </form>
   );
 }
 
-function Field({ id, errorId, autoComplete, label, submitLabel }: { id: string; errorId?: string; autoComplete: string; label: string; submitLabel: string }) {
+function Field({
+  id,
+  errorId,
+  autoComplete,
+  label,
+  submitLabel,
+  onLengthChange,
+}: {
+  id: string;
+  errorId?: string;
+  autoComplete: string;
+  label: string;
+  submitLabel: string;
+  onLengthChange: (length: number) => void;
+}) {
   const { pending } = useFormStatus();
   return (
     <div
@@ -76,6 +110,7 @@ function Field({ id, errorId, autoComplete, label, submitLabel }: { id: string; 
         aria-invalid={errorId ? true : undefined}
         aria-describedby={errorId}
         readOnly={pending}
+        onChange={(e) => onLengthChange(e.target.value.length)}
         className="h-11 min-w-0 flex-1 bg-transparent font-mono text-base tracking-[0.08em] text-graphite-50 caret-graphite-50 placeholder:font-sans placeholder:tracking-normal placeholder:text-graphite-500 focus:outline-none"
       />
       <button

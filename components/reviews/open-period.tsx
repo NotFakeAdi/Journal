@@ -2,22 +2,24 @@
 
 import { useRouter } from "next/navigation";
 import { useState, useTransition } from "react";
+import { useLiveIssues } from "@/components/ui/field-issues";
 import { Button, Field, Input, Notice, Select } from "@/components/ui/ui";
 import { openReviewAction } from "@/lib/journal/actions/reviews";
 import { REVIEW_KINDS, REVIEW_SCOPES, type ReviewKind, type ReviewScope } from "@/lib/journal/constants";
+import { checkReviewPeriodDate, type FieldIssue } from "@/lib/journal/writing-validation";
 import { KIND_LABELS, SCOPE_LABELS, periodWord, reviewHref } from "./format";
 
 /** Opens the review of the period containing `date` (creating it empty if needed), then navigates to it. */
 function useOpenReview() {
   const router = useRouter();
   const [pending, start] = useTransition();
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<{ field?: string; message: string } | null>(null);
   function open(kind: ReviewKind, scope: ReviewScope, date: string) {
     setError(null);
     start(async () => {
       const res = await openReviewAction({ kind, scope, date });
       if (!res.ok) {
-        setError(res.error);
+        setError({ field: res.field, message: res.error });
         return;
       }
       router.push(reviewHref(res.data.id));
@@ -50,7 +52,7 @@ export function OpenPeriodButton({
       </Button>
       {error ? (
         <span role="alert" className="text-[0.8125rem] text-danger">
-          {error}
+          {error.message}
         </span>
       ) : null}
     </span>
@@ -61,21 +63,34 @@ export function OpenPeriodButton({
 export function PeriodPicker({ kind, scope, today }: { kind: ReviewKind; scope: ReviewScope; today: string }) {
   const { open, pending, error } = useOpenReview();
   const [date, setDate] = useState(today);
+
+  const clientIssue = checkReviewPeriodDate(kind, date, today);
+  const issues: Partial<Record<"date", FieldIssue>> = {};
+  if (clientIssue) issues.date = clientIssue;
+  else if (error && (!error.field || error.field === "periodStart")) issues.date = { message: error.message };
+  const live = useLiveIssues(issues);
+
   return (
     <form
       className="space-y-3"
       onSubmit={(e) => {
         e.preventDefault();
+        if (!live.submit()) return;
         if (date) open(kind, scope, date);
       }}
     >
-      <Field label={`Any day in the ${periodWord(kind)}`} htmlFor="review-period-date" hint={kind === "weekly" ? "Weeks run Monday to Sunday." : "Calendar months."}>
-        <Input id="review-period-date" type="date" value={date} max={today} required onChange={(e) => setDate(e.target.value)} />
+      <Field
+        label={`Any day in the ${periodWord(kind)}`}
+        htmlFor="review-period-date"
+        hint={!live.show("date") ? (kind === "weekly" ? "Weeks run Monday to Sunday." : "Calendar months.") : undefined}
+        error={live.message("date", (v) => setDate(v))}
+      >
+        <Input id="review-period-date" type="date" value={date} max={today} required onChange={(e) => setDate(e.target.value)} {...live.inputProps("date")} />
       </Field>
       <Button type="submit" variant="secondary" size="sm" loading={pending}>
         Open {KIND_LABELS[kind].toLowerCase()} review
       </Button>
-      {error ? <Notice tone="error">{error}</Notice> : null}
+      {error && error.field && error.field !== "periodStart" ? <Notice tone="error">{error.message}</Notice> : null}
     </form>
   );
 }
@@ -86,11 +101,19 @@ export function NewReviewForm({ kind: initialKind, scope: initialScope, today, d
   const [kind, setKind] = useState<ReviewKind>(initialKind);
   const [scope, setScope] = useState<ReviewScope>(initialScope);
   const [date, setDate] = useState(defaults[initialKind]);
+
+  const clientIssue = checkReviewPeriodDate(kind, date, today);
+  const issues: Partial<Record<"date", FieldIssue>> = {};
+  if (clientIssue) issues.date = clientIssue;
+  else if (error && (!error.field || error.field === "periodStart")) issues.date = { message: error.message };
+  const live = useLiveIssues(issues);
+
   return (
     <form
       className="max-w-md space-y-5"
       onSubmit={(e) => {
         e.preventDefault();
+        if (!live.submit()) return;
         if (date) open(kind, scope, date);
       }}
     >
@@ -124,17 +147,20 @@ export function NewReviewForm({ kind: initialKind, scope: initialScope, today, d
         label={`Any day in the ${periodWord(kind)}`}
         htmlFor="new-review-date"
         hint={
-          kind === "weekly"
-            ? "Weeks run Monday to Sunday. On Saturday and Sunday the current week opens as provisional (week to date)."
-            : "A month that has not ended opens as provisional (month to date)."
+          !live.show("date")
+            ? kind === "weekly"
+              ? "Weeks run Monday to Sunday. On Saturday and Sunday the current week opens as provisional (week to date)."
+              : "A month that has not ended opens as provisional (month to date)."
+            : undefined
         }
+        error={live.message("date", (v) => setDate(v))}
       >
-        <Input id="new-review-date" type="date" value={date} max={today} required onChange={(e) => setDate(e.target.value)} />
+        <Input id="new-review-date" type="date" value={date} max={today} required onChange={(e) => setDate(e.target.value)} {...live.inputProps("date")} />
       </Field>
       <Button type="submit" variant="primary" loading={pending}>
         Start review
       </Button>
-      {error ? <Notice tone="error">{error}</Notice> : null}
+      {error && error.field && error.field !== "periodStart" ? <Notice tone="error">{error.message}</Notice> : null}
     </form>
   );
 }

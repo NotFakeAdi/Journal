@@ -1,8 +1,22 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { useState, useTransition } from "react";
+import { useId, useState, useSyncExternalStore, useTransition } from "react";
+import { IssueText, useLiveIssues } from "@/components/ui/field-issues";
 import { Button, Input, Select } from "@/components/ui/ui";
+import { parseTradeSuggestion, validateTradeFilters, type TradeFilterKey } from "@/lib/journal/trade-validation";
+
+/** Today (YYYY-MM-DD) in the browser's zone once hydrated; "" on the server, which skips the future-date check. */
+function useToday() {
+  return useSyncExternalStore(
+    () => () => {},
+    () => {
+      const d = new Date();
+      return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+    },
+    () => "",
+  );
+}
 
 export type TradeFiltersValue = {
   assetClass?: string;
@@ -42,6 +56,35 @@ export function TradeFilters({
   const router = useRouter();
   const [q, setQ] = useState(value.q);
   const [pending, startNav] = useTransition();
+  const today = useToday();
+  const idBase = useId();
+  // The date range is checked live; an impossible range (end before start) is shown, not applied.
+  const [range, setRange] = useState({ from: value.from, to: value.to });
+  const [rangeFor, setRangeFor] = useState({ from: value.from, to: value.to });
+  if (rangeFor.from !== value.from || rangeFor.to !== value.to) {
+    // The URL changed (back/forward, "Clear"): follow it.
+    setRangeFor({ from: value.from, to: value.to });
+    setRange({ from: value.from, to: value.to });
+  }
+  const dateIssues = validateTradeFilters(range, today);
+  const live = useLiveIssues<TradeFilterKey>(dateIssues);
+  const blocksRange = (r: { from: string; to: string }) => Object.values(validateTradeFilters(r, today)).some((i) => i && (i.severity ?? "error") === "error");
+
+  function setDate(key: TradeFilterKey, v: string) {
+    const next = { ...range, [key]: v };
+    setRange(next);
+    if (!blocksRange(next)) go(next);
+  }
+  function applyDate(key: TradeFilterKey) {
+    return (v: string) => (parseTradeSuggestion(v)?.kind === "swapDates" ? swapRange() : setDate(key, v));
+  }
+  function swapRange() {
+    const next = { from: range.to, to: range.from };
+    setRange(next);
+    if (!blocksRange(next)) go(next);
+  }
+  /** The message under a date: live once touched, and always for a range that came in the URL. */
+  const dateMessage = (key: TradeFilterKey) => live.message(key, applyDate(key)) ?? (dateIssues[key] ? <IssueText issue={dateIssues[key]!} onApply={applyDate(key)} /> : null);
 
   function go(patch: Partial<TradeFiltersValue>) {
     const next: Record<string, string | undefined> = { ...value, ...patch, publication: undefined };
@@ -119,11 +162,11 @@ export function TradeFilters({
       <div className="flex flex-wrap items-end gap-2">
         <label className="flex items-center gap-1.5 text-[0.8125rem] text-muted">
           From
-          <Input type="date" value={value.from} onChange={(e) => go({ from: e.target.value })} className="w-auto" />
+          <Input {...live.inputProps("from")} id={`${idBase}-from`} type="date" value={range.from} max={range.to || undefined} onChange={(e) => setDate("from", e.target.value)} className="w-auto" />
         </label>
         <label className="flex items-center gap-1.5 text-[0.8125rem] text-muted">
           to
-          <Input type="date" value={value.to} onChange={(e) => go({ to: e.target.value })} className="w-auto" />
+          <Input {...live.inputProps("to")} id={`${idBase}-to`} type="date" value={range.to} min={range.from || undefined} onChange={(e) => setDate("to", e.target.value)} className="w-auto" />
         </label>
         <Select aria-label="Sort by" value={value.sort || "date"} onChange={(e) => go({ sort: e.target.value })} className="w-auto">
           <option value="date">Sort: date</option>
@@ -148,6 +191,12 @@ export function TradeFilters({
             Search
           </Button>
         </form>
+        {dateMessage("from") || dateMessage("to") ? (
+          <div className="w-full space-y-1 text-[0.8125rem]" role="status">
+            {dateMessage("from")}
+            {dateMessage("to")}
+          </div>
+        ) : null}
         {active ? (
           <Button
             size="sm"

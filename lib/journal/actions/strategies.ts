@@ -3,9 +3,16 @@
 import { z } from "zod";
 import { requireOwner } from "@/lib/auth/dal";
 import { ASSET_CLASSES, STRATEGY_KINDS } from "../constants";
-import type { ActionResult } from "../server/common";
+import { JournalError, type ActionResult } from "../server/common";
 import { failure, invalidateJournal, logJournal } from "../server/common";
 import * as strategies from "../server/strategies";
+
+/** Names are unique per kind (strategy/setup); slugs would otherwise silently dedupe to "name-2". */
+async function assertNameAvailable(kind: string, name: string, excludeId?: string) {
+  const rows = await strategies.listStrategies(kind as "strategy" | "setup");
+  const clash = rows.find((r) => r.id !== excludeId && r.name.trim().toLowerCase() === name.trim().toLowerCase());
+  if (clash) throw new JournalError(`"${name.trim()}" already exists.`, "name");
+}
 
 const id = z.uuid();
 
@@ -26,7 +33,9 @@ const strategyInputSchema = z.object({
 export async function createStrategyAction(input: z.input<typeof strategyInputSchema>): Promise<ActionResult<{ id: string }>> {
   try {
     const { user } = await requireOwner();
-    const row = await strategies.createStrategy(strategyInputSchema.parse(input));
+    const parsed = strategyInputSchema.parse(input);
+    await assertNameAvailable(parsed.kind, parsed.name);
+    const row = await strategies.createStrategy(parsed);
     invalidateJournal();
     await logJournal(user.id, `Created ${row.kind} “${row.name}”`, "strategy", row.id);
     return { ok: true, data: { id: row.id } };
@@ -38,7 +47,10 @@ export async function createStrategyAction(input: z.input<typeof strategyInputSc
 export async function updateStrategyAction(strategyId: string, input: z.input<typeof strategyInputSchema>): Promise<ActionResult> {
   try {
     const { user } = await requireOwner();
-    const row = await strategies.updateStrategy(id.parse(strategyId), strategyInputSchema.parse(input));
+    const parsedId = id.parse(strategyId);
+    const parsed = strategyInputSchema.parse(input);
+    await assertNameAvailable(parsed.kind, parsed.name, parsedId);
+    const row = await strategies.updateStrategy(parsedId, parsed);
     invalidateJournal();
     await logJournal(user.id, `Edited ${row.kind} “${row.name}”`, "strategy", row.id);
     return { ok: true, data: null };

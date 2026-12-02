@@ -1,12 +1,12 @@
 "use client";
 
 import { useId, useState, useTransition } from "react";
+import { ErrorSummary, useLiveIssues } from "@/components/ui/field-issues";
 import { Button, Checkbox, Field, Input, Notice, Select } from "@/components/ui/ui";
 import { createShareAction } from "@/lib/share/actions";
 import { REPORT_SCOPE_LABELS, SHARE_RESOURCE_LABELS, type CreatedShare, type ReportScope, type ShareResourceOptions, type ShareResourceType } from "@/lib/share/types";
+import { SHARE_FIELD_LABELS, validateShareCreateForm, type ShareExpiryChoice } from "@/lib/journal/settings-validation";
 import { ShareCreated } from "./share-created";
-
-type Expiry = "none" | "1" | "7" | "30" | "custom";
 
 /**
  * Create a guest share. With `fixed`, the resource is given (ShareButton on a
@@ -34,7 +34,7 @@ export function ShareCreateForm({
   const [title, setTitle] = useState(fixed?.defaultTitle ?? "");
   const [codeMode, setCodeMode] = useState<"generate" | "own">("generate");
   const [code, setCode] = useState("");
-  const [expiry, setExpiry] = useState<Expiry>("7");
+  const [expiry, setExpiry] = useState<ShareExpiryChoice>("7");
   const [expiresOn, setExpiresOn] = useState("");
   const [includeNotes, setIncludeNotes] = useState(true);
   const [includeMedia, setIncludeMedia] = useState(true);
@@ -52,20 +52,21 @@ export function ShareCreateForm({
     return SHARE_RESOURCE_LABELS[type];
   }
 
+  const resourceChosen = resourceType === "trade" ? !!tradeId : resourceType === "report" ? true : !!effectiveReviewId;
+  const effectiveTitle = title.trim() || defaultTitleFor(resourceType);
+  const live = useLiveIssues(validateShareCreateForm({ resourceType, resourceChosen, effectiveTitle, codeMode, code, expiry, expiresOn }));
+
   function submit(e: React.FormEvent) {
     e.preventDefault();
     setError(null);
+    if (!live.submit()) return;
     const resourceId = resourceType === "trade" ? tradeId : resourceType === "report" ? null : effectiveReviewId;
-    if (resourceType !== "report" && !resourceId) {
-      setError("Choose what to share.");
-      return;
-    }
     startTransition(async () => {
       const result = await createShareAction({
         resourceType,
         resourceId,
         report: resourceType === "report" ? { scope, from, to } : null,
-        title: title.trim() || defaultTitleFor(resourceType),
+        title: effectiveTitle,
         generateCode: codeMode === "generate",
         code: codeMode === "own" ? code : null,
         expiry,
@@ -94,6 +95,8 @@ export function ShareCreateForm({
     );
   }
 
+  const resourceFieldId = resourceType === "trade" ? `${id}-trade` : reviewKind ? `${id}-review` : `${id}-type`;
+
   return (
     <form onSubmit={submit} className="space-y-6" noValidate>
       {!fixed ? (
@@ -109,9 +112,14 @@ export function ShareCreateForm({
       ) : null}
 
       {resourceType === "trade" && !fixed ? (
-        <Field label="Trade" htmlFor={`${id}-trade`} hint={options?.trades.length ? "The most recent trades." : undefined}>
+        <Field
+          label="Trade"
+          htmlFor={`${id}-trade`}
+          hint={options?.trades.length ? "The most recent trades." : undefined}
+          error={live.message("resource", undefined)}
+        >
           {options?.trades.length ? (
-            <Select id={`${id}-trade`} value={tradeId} onChange={(e) => setTradeId(e.target.value)}>
+            <Select id={`${id}-trade`} value={tradeId} onChange={(e) => setTradeId(e.target.value)} {...live.inputProps("resource")}>
               {options.trades.map((t) => (
                 <option key={t.id} value={t.id}>
                   {t.label}
@@ -125,9 +133,13 @@ export function ShareCreateForm({
       ) : null}
 
       {reviewKind && !fixed ? (
-        <Field label={reviewKind === "weekly" ? "Weekly review" : "Monthly review"} htmlFor={`${id}-review`}>
+        <Field
+          label={reviewKind === "weekly" ? "Weekly review" : "Monthly review"}
+          htmlFor={`${id}-review`}
+          error={live.message("resource", undefined)}
+        >
           {reviews.length ? (
-            <Select id={`${id}-review`} value={effectiveReviewId} onChange={(e) => setReviewId(e.target.value)}>
+            <Select id={`${id}-review`} value={effectiveReviewId} onChange={(e) => setReviewId(e.target.value)} {...live.inputProps("resource")}>
               {reviews.map((r) => (
                 <option key={r.id} value={r.id}>
                   {r.label}
@@ -160,8 +172,8 @@ export function ShareCreateForm({
         </div>
       ) : null}
 
-      <Field label="Title" htmlFor={`${id}-title`} hint="Shown to the guest on the entrance screen, before the code.">
-        <Input id={`${id}-title`} value={title} maxLength={120} placeholder={defaultTitleFor(resourceType)} onChange={(e) => setTitle(e.target.value)} />
+      <Field label="Title" htmlFor={`${id}-title`} hint="Shown to the guest on the entrance screen, before the code." error={live.message("title", (v) => setTitle(v))}>
+        <Input id={`${id}-title`} value={title} maxLength={120} placeholder={defaultTitleFor(resourceType)} onChange={(e) => setTitle(e.target.value)} {...live.inputProps("title")} />
       </Field>
 
       <fieldset className="space-y-3">
@@ -177,13 +189,27 @@ export function ShareCreateForm({
           </label>
         </div>
         {codeMode === "own" ? (
-          <Input type="text" autoComplete="off" spellCheck={false} value={code} maxLength={256} placeholder="At least 8 characters" aria-label="Access code" onChange={(e) => setCode(e.target.value)} />
+          <div className="space-y-1.5">
+            <Input
+              id={`${id}-code`}
+              type="text"
+              autoComplete="off"
+              spellCheck={false}
+              value={code}
+              maxLength={256}
+              placeholder="At least 8 characters"
+              aria-label="Access code"
+              onChange={(e) => setCode(e.target.value)}
+              {...live.inputProps("code")}
+            />
+            {live.message("code", undefined)}
+          </div>
         ) : null}
       </fieldset>
 
       <div className="grid gap-4 sm:grid-cols-2">
         <Field label="Expires" htmlFor={`${id}-expiry`}>
-          <Select id={`${id}-expiry`} value={expiry} onChange={(e) => setExpiry(e.target.value as Expiry)}>
+          <Select id={`${id}-expiry`} value={expiry} onChange={(e) => setExpiry(e.target.value as ShareExpiryChoice)}>
             <option value="1">After 1 day</option>
             <option value="7">After 7 days</option>
             <option value="30">After 30 days</option>
@@ -192,8 +218,8 @@ export function ShareCreateForm({
           </Select>
         </Field>
         {expiry === "custom" ? (
-          <Field label="Expiry date" htmlFor={`${id}-on`} hint="The link closes at the end of that day (UTC).">
-            <Input id={`${id}-on`} type="date" min={today} value={expiresOn} onChange={(e) => setExpiresOn(e.target.value)} />
+          <Field label="Expiry date" htmlFor={`${id}-on`} hint="The link closes at the end of that day (UTC)." error={live.message("expiresOn", (v) => setExpiresOn(v))}>
+            <Input id={`${id}-on`} type="date" min={today} value={expiresOn} onChange={(e) => setExpiresOn(e.target.value)} {...live.inputProps("expiresOn")} />
           </Field>
         ) : null}
       </div>
@@ -205,6 +231,7 @@ export function ShareCreateForm({
         </div>
       ) : null}
 
+      <ErrorSummary issues={live.visible} labels={SHARE_FIELD_LABELS} fieldId={(k) => (k === "resource" ? resourceFieldId : k === "code" ? `${id}-code` : k === "expiresOn" ? `${id}-on` : `${id}-title`)} />
       {error ? <Notice tone="error">{error}</Notice> : null}
 
       <div className="flex justify-end">

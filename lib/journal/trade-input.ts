@@ -15,85 +15,99 @@ import {
   TRADE_STATUSES,
 } from "./constants";
 
-const id = z.uuid();
-const optionalId = z.uuid().nullable().optional();
-const isoDateTime = z.string().trim().min(1, "Enter a date and time.");
-const money = z.number().finite();
-const positiveMoney = z.number().finite().positive();
-const nullableNumber = z.number().finite().nullable().optional();
-const trimmed = (max: number) => z.string().trim().max(max).default("");
+/*
+ * Every message names the field and what is expected, in plain words: a server
+ * rejection lands under its field (or in the summary next to Save) as is.
+ */
+const id = (what: string) => z.uuid({ error: what });
+const optionalId = (what: string) => z.uuid({ error: what }).nullable().optional();
+const isoDateTime = (what: string) => z.string({ error: `Enter ${what} as a date and time.` }).trim().min(1, { error: `Enter ${what} as a date and time.` });
+const anyNumber = (label: string, example: string) => z.number({ error: `The ${label} must be a number, e.g. ${example}.` }).finite({ error: `The ${label} must be a number, e.g. ${example}.` });
+/** A cost: 0 or more. */
+const cost = (label: string) => anyNumber(label, "7.50").min(0, { error: `The ${label} can't be negative: enter it as a positive cost, e.g. 7.50.` });
+const positive = (label: string, example: string) => anyNumber(label, example).positive({ error: `The ${label} must be greater than 0, e.g. ${example}.` });
+const nullableNumber = (label: string, example: string) => anyNumber(label, example).nullable().optional();
+const nullablePositive = (label: string, example: string) => positive(label, example).nullable().optional();
+const nonNegative = (label: string, example: string) => anyNumber(label, example).min(0, { error: `The ${label} can't be negative, e.g. ${example}.` }).nullable().optional();
+const trimmed = (max: number, label: string) => z.string({ error: `The ${label} must be text.` }).trim().max(max, { error: `Keep the ${label} under ${max} characters.` }).default("");
+const rating = (label: string) => z.number({ error: `The ${label} rating must be a whole number from 1 to 5.` }).int({ error: `The ${label} rating must be a whole number from 1 to 5.` }).min(1, { error: `The ${label} rating must be from 1 to 5.` }).max(5, { error: `The ${label} rating must be from 1 to 5.` }).nullable().optional();
 
 export const fillInputSchema = z.object({
-  side: z.enum(["entry", "exit"]),
-  executedAt: isoDateTime,
-  price: positiveMoney,
-  quantity: positiveMoney,
-  fee: money.default(0),
-  note: trimmed(300),
+  side: z.enum(["entry", "exit"], { error: "Each fill is either an entry or an exit." }),
+  executedAt: isoDateTime("when the fill happened"),
+  price: positive("fill price", "1.08500"),
+  quantity: positive("fill quantity", "0.50"),
+  fee: anyNumber("fill fee", "0.70").default(0),
+  note: trimmed(300, "fill note"),
 });
 export type FillInput = z.infer<typeof fillInputSchema>;
 
 export const tradeMediaInputSchema = z.object({
-  mediaId: id,
-  kind: z.enum(MEDIA_KINDS).default("other"),
-  caption: trimmed(200),
+  mediaId: id("A screenshot is missing its image. Remove it and add it again."),
+  kind: z.enum(MEDIA_KINDS, { error: "Choose the screenshot kind: before, entry, exit, post or other." }).default("other"),
+  caption: trimmed(200, "screenshot caption"),
   position: z.number().int().min(0).default(0),
 });
 export type TradeMediaInput = z.infer<typeof tradeMediaInputSchema>;
 
 /** Fields common to every trade, regardless of asset class. */
 const tradeBaseSchema = z.object({
-  accountId: id,
-  phaseId: optionalId,
-  direction: z.enum(DIRECTIONS),
-  status: z.enum(TRADE_STATUSES).default("closed"),
-  tradeDate: z.string().trim().regex(/^\d{4}-\d{2}-\d{2}$/).nullable().optional(),
-  openedAt: isoDateTime,
-  closedAt: isoDateTime.nullable().optional(),
+  accountId: id("Choose the account this trade was taken on."),
+  phaseId: optionalId("Choose a phase of that account, or “No phase”."),
+  direction: z.enum(DIRECTIONS, { error: "Choose the direction: long or short." }),
+  status: z.enum(TRADE_STATUSES, { error: "Choose the status: open, closed or cancelled." }).default("closed"),
+  tradeDate: z
+    .string()
+    .trim()
+    .regex(/^\d{4}-\d{2}-\d{2}$/, { error: "The trade date must be a date like 2026-03-20 (year-month-day), or blank." })
+    .nullable()
+    .optional(),
+  openedAt: isoDateTime("when the trade was opened"),
+  closedAt: isoDateTime("when the trade was closed").nullable().optional(),
 
-  entryPrice: positiveMoney,
-  exitPrice: z.number().finite().positive().nullable().optional(),
-  stopLoss: z.number().finite().positive().nullable().optional(),
-  takeProfit: z.number().finite().positive().nullable().optional(),
-  quantity: positiveMoney,
+  entryPrice: positive("entry price", "1.08500"),
+  exitPrice: nullablePositive("exit price", "1.08750"),
+  stopLoss: nullablePositive("stop loss", "1.08300"),
+  takeProfit: nullablePositive("take profit", "1.09000"),
+  quantity: positive("size (lots or quantity)", "0.50"),
 
-  riskBasis: z.enum(["stop_loss", "manual"]).default("stop_loss"),
-  manualRisk: nullableNumber,
-  balanceAtEntry: nullableNumber,
+  riskBasis: z.enum(["stop_loss", "manual"], { error: "Base the risk on the stop loss or enter it by hand." }).default("stop_loss"),
+  manualRisk: nonNegative("initial risk", "250"),
+  balanceAtEntry: nonNegative("balance at entry", "100000"),
 
-  commission: money.default(0),
-  otherCosts: money.default(0),
+  commission: cost("commission").default(0),
+  otherCosts: cost("other costs").default(0),
   /** manual = broker gross (before costs); manual_net = broker final P&L (after costs). */
-  pnlSource: z.enum(["calculated", "manual", "manual_net"]).default("calculated"),
-  manualGross: nullableNumber,
+  pnlSource: z.enum(["calculated", "manual", "manual_net"], { error: "Choose how the P&L is found: calculated, or the broker's figure." }).default("calculated"),
+  manualGross: nullableNumber("broker's P&L", "-42.50"),
 
-  timeframe: z.enum([...TIMEFRAMES, ""]).default(""),
-  marketBias: trimmed(60),
-  entryModel: trimmed(80),
+  timeframe: z.enum([...TIMEFRAMES, ""], { error: `Choose a timeframe from the list (${TIMEFRAMES.join(", ")}).` }).default(""),
+  marketBias: trimmed(60, "market bias"),
+  entryModel: trimmed(80, "entry model"),
 
-  strategyIds: z.array(id).max(20).default([]),
-  planFollowed: z.enum(PLAN_FOLLOWED).nullable().optional(),
-  followedRules: z.boolean().nullable().optional(),
-  emotionBefore: trimmed(40),
-  emotionDuring: trimmed(40),
-  emotionAfter: trimmed(40),
-  executionRating: z.number().int().min(1).max(5).nullable().optional(),
-  disciplineRating: z.number().int().min(1).max(5).nullable().optional(),
-  mistakeTagIds: z.array(id).max(20).default([]),
+  strategyIds: z.array(id("One of the chosen strategies isn't valid. Choose it again.")).max(20, { error: "Choose at most 20 strategies and setups." }).default([]),
+  planFollowed: z.enum(PLAN_FOLLOWED, { error: "Followed the plan: choose yes, no or partly." }).nullable().optional(),
+  followedRules: z.boolean({ error: "Followed the rules: choose yes or no." }).nullable().optional(),
+  emotionBefore: trimmed(40, "feeling before"),
+  emotionDuring: trimmed(40, "feeling during"),
+  emotionAfter: trimmed(40, "feeling after"),
+  executionRating: rating("execution"),
+  disciplineRating: rating("discipline"),
+  mistakeTagIds: z.array(id("One of the chosen mistake tags isn't valid. Choose it again.")).max(20, { error: "Choose at most 20 mistake tags." }).default([]),
 
   /** The trade idea in one or two sentences. */
-  thesis: trimmed(1000),
-  entryReason: trimmed(2000),
-  exitReason: trimmed(2000),
-  notes: trimmed(5000),
-  lesson: trimmed(2000),
-  privateNotes: trimmed(5000),
+  thesis: trimmed(1000, "thesis"),
+  entryReason: trimmed(2000, "entry reasoning"),
+  exitReason: trimmed(2000, "exit reasoning"),
+  notes: trimmed(5000, "notes"),
+  lesson: trimmed(2000, "lesson"),
+  privateNotes: trimmed(5000, "private notes"),
 
-  mae: nullableNumber,
-  mfe: nullableNumber,
+  mae: nullableNumber("MAE", "150"),
+  mfe: nullableNumber("MFE", "400"),
 
-  media: z.array(tradeMediaInputSchema).max(30).default([]),
-  fills: z.array(fillInputSchema).max(100).default([]),
+  media: z.array(tradeMediaInputSchema).max(30, { error: "Attach at most 30 screenshots to one trade." }).default([]),
+  fills: z.array(fillInputSchema).max(100, { error: "Enter at most 100 fills for one trade." }).default([]),
 });
 
 export const forexTradeInputSchema = tradeBaseSchema.extend({
@@ -101,51 +115,65 @@ export const forexTradeInputSchema = tradeBaseSchema.extend({
    * The Forex pair (an active tj_instruments row with asset_class "forex").
    * Omitted only by legacy callers: the seeded EURUSD pair is used then.
    */
-  instrumentId: optionalId,
-  session: z.enum(FOREX_SESSIONS).or(z.literal("auto")).nullable().default("auto"),
-  swap: money.default(0),
+  instrumentId: optionalId("Choose the Forex pair you traded, e.g. EURUSD."),
+  session: z.enum(FOREX_SESSIONS, { error: "Choose a session from the list, or Auto-detect." }).or(z.literal("auto")).nullable().default("auto"),
+  swap: anyNumber("swap", "-1.20").default(0),
   /** Quote → account currency, needed only when the account is in neither the pair's base nor its quote currency. */
-  quoteToAccountRate: z.number().finite().positive().nullable().optional(),
+  quoteToAccountRate: nullablePositive("quote → account currency rate", "1.27"),
 });
 export type ForexTradeInput = z.infer<typeof forexTradeInputSchema>;
 
 export const cryptoTradeInputSchema = tradeBaseSchema.extend({
-  instrumentId: id,
-  contractSize: z.number().finite().positive().nullable().optional(),
-  leverage: z.number().finite().positive().nullable().optional(),
-  liquidationPrice: z.number().finite().positive().nullable().optional(),
-  fees: nullableNumber,
-  makerFees: nullableNumber,
-  takerFees: nullableNumber,
-  entryLiquidity: z.enum(["maker", "taker"]).default("taker"),
-  exitLiquidity: z.enum(["maker", "taker"]).default("taker"),
-  funding: money.default(0),
-  settlementToAccountRate: z.number().finite().positive().nullable().optional(),
+  instrumentId: id("Choose the instrument you traded."),
+  contractSize: nullablePositive("contract size", "1"),
+  leverage: nullablePositive("leverage", "10"),
+  liquidationPrice: nullablePositive("liquidation price", "58000"),
+  fees: nullableNumber("fees", "4.20"),
+  makerFees: nullableNumber("maker fees", "1.10"),
+  takerFees: nullableNumber("taker fees", "3.10"),
+  entryLiquidity: z.enum(["maker", "taker"], { error: "The entry fill is either maker or taker." }).default("taker"),
+  exitLiquidity: z.enum(["maker", "taker"], { error: "The exit fill is either maker or taker." }).default("taker"),
+  funding: anyNumber("funding", "-3.10").default(0),
+  settlementToAccountRate: nullablePositive("settlement → account currency rate", "1"),
 });
 export type CryptoTradeInput = z.infer<typeof cryptoTradeInputSchema>;
 
-/** Shared cross-field checks (close time, exit requirement). Run after the asset-specific parse. */
-export function checkTradeTimes(input: { status: string; openedAt: string; closedAt?: string | null; exitPrice?: number | null; pnlSource: string; manualGross?: number | null }) {
+/**
+ * Shared cross-field checks (times, exit requirement). Run after the asset-specific parse.
+ * A closed trade's exit comes from its exit price, its exit fills (which must add up to
+ * the entries: calc/fills.ts resolvePosition checks that), or the broker's P&L.
+ */
+export function checkTradeTimes(input: {
+  status: string;
+  openedAt: string;
+  closedAt?: string | null;
+  exitPrice?: number | null;
+  pnlSource: string;
+  manualGross?: number | null;
+  fills?: readonly { side: string }[];
+}) {
   const issues: { field: string; message: string }[] = [];
   const opened = new Date(input.openedAt).getTime();
-  if (!Number.isFinite(opened)) issues.push({ field: "openedAt", message: "Enter a valid open date and time." });
+  if (!Number.isFinite(opened)) issues.push({ field: "openedAt", message: "Opened: enter a real date and time, e.g. 2026-03-20 09:30." });
   if (input.status === "closed") {
     const hasExit = typeof input.exitPrice === "number" && input.exitPrice > 0;
+    const hasExitFills = (input.fills ?? []).some((f) => f.side === "exit");
     const hasManual = (input.pnlSource === "manual" || input.pnlSource === "manual_net") && typeof input.manualGross === "number";
-    if (!hasExit && !hasManual) {
-      issues.push({ field: "exitPrice", message: "A closed trade needs an exit price, or use the broker's P&L." });
+    if (!hasExit && !hasExitFills && !hasManual) {
+      issues.push({ field: "exitPrice", message: "Exit price: a closed trade needs an exit price greater than 0, exit fills, or the broker's P&L." });
     }
     if (input.closedAt) {
       const closed = new Date(input.closedAt).getTime();
-      if (Number.isFinite(closed) && Number.isFinite(opened) && closed < opened) {
-        issues.push({ field: "closedAt", message: "The close time can't be before the open time." });
+      if (!Number.isFinite(closed)) issues.push({ field: "closedAt", message: "Closed: enter a real date and time, e.g. 2026-03-20 15:45." });
+      else if (Number.isFinite(opened) && closed < opened) {
+        issues.push({ field: "closedAt", message: "Closed: the close time can't be before the open time. Enter a time at or after the open." });
       }
     } else {
-      issues.push({ field: "closedAt", message: "Enter the close time." });
+      issues.push({ field: "closedAt", message: "Closed: enter when the trade was closed (date and time)." });
     }
   }
   if (input.status === "open" && input.exitPrice) {
-    issues.push({ field: "exitPrice", message: "An open trade has no exit price yet." });
+    issues.push({ field: "exitPrice", message: "Exit price: an open trade has no exit price yet. Clear it, or mark the trade closed." });
   }
   return issues;
 }

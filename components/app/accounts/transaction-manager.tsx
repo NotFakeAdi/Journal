@@ -4,12 +4,25 @@ import { useRouter } from "next/navigation";
 import { useId, useState, useTransition } from "react";
 import type { MediaItem } from "@/lib/media/service";
 import { createTransactionAction, deleteTransactionAction, updateTransactionAction } from "@/lib/journal/actions/transactions";
+import { validateTransactionForm, type TransactionFieldKey } from "@/lib/journal/account-subform-validation";
 import { TRANSACTION_KIND_LABELS, TRANSACTION_KINDS, type TransactionKind } from "@/lib/journal/constants";
 import type { EconomicsSummary } from "@/lib/journal/server/transactions";
 import type { TransactionRow } from "@/lib/journal/server/transactions";
 import { MediaPickerDialog } from "@/components/ui/media-picker";
 import { useToast } from "@/components/ui/toast";
+import { ErrorSummary, useLiveIssues } from "@/components/ui/field-issues";
 import { Badge, Button, ConfirmDialog, Dialog, EmptyState, Field, Input, Notice, Select, Textarea } from "@/components/ui/ui";
+
+const TRANSACTION_FIELD_LABELS: Record<TransactionFieldKey, string> = {
+  amount: "Amount",
+  currency: "Currency",
+  occurredOn: "Date",
+  payoutSplitPct: "Payout split",
+};
+
+function todayStr() {
+  return new Date().toISOString().slice(0, 10);
+}
 
 type Option = { id: string; label: string };
 
@@ -264,16 +277,16 @@ function TransactionFormDialog({
   const [receiptId, setReceiptId] = useState<string | null>(initial?.receiptId ?? null);
   const [receiptUrl, setReceiptUrl] = useState<string | null>(initial?.receiptUrl ?? null);
   const [pickerOpen, setPickerOpen] = useState(false);
-  const [error, setError] = useState<{ field?: string; message: string } | null>(null);
+  const [serverError, setServerError] = useState<{ field?: string; message: string } | null>(null);
   const [pending, startTransition] = useTransition();
 
+  const issues = validateTransactionForm({ amount, currency, occurredOn, payoutSplitPct, kind }, todayStr());
+  const live = useLiveIssues(issues);
+
   function submit() {
-    setError(null);
-    const amt = Number(amount);
-    if (!amt || amt <= 0) {
-      setError({ field: "amount", message: "Enter an amount greater than zero." });
-      return;
-    }
+    setServerError(null);
+    if (!live.submit()) return;
+    const amt = Number(amount.trim().replace(/[,\s$€£₹]/g, ""));
     const values = {
       firmId: firmId || null,
       accountId: accountId || null,
@@ -289,7 +302,7 @@ function TransactionFormDialog({
     startTransition(async () => {
       const res = initial ? await updateTransactionAction(initial.id, values) : await createTransactionAction(values);
       if (!res.ok) {
-        setError({ field: res.field, message: res.error });
+        setServerError({ field: res.field, message: res.error });
         if (!res.field) toast.show(res.error, "error");
         return;
       }
@@ -311,7 +324,7 @@ function TransactionFormDialog({
       }
     >
       <form id={formId} className="space-y-5" noValidate onSubmit={(e) => { e.preventDefault(); submit(); }}>
-        {error && !error.field ? <Notice tone="error">{error.message}</Notice> : null}
+        {serverError && !serverError.field ? <Notice tone="error">{serverError.message}</Notice> : null}
         <div className="grid gap-4 sm:grid-cols-2">
           <Field label="Kind" htmlFor={`${formId}-kind`}>
             <Select id={`${formId}-kind`} value={kind} onChange={(e) => setKind(e.target.value as TransactionKind)}>
@@ -320,8 +333,8 @@ function TransactionFormDialog({
               ))}
             </Select>
           </Field>
-          <Field label="Date" htmlFor={`${formId}-date`}>
-            <Input id={`${formId}-date`} type="date" value={occurredOn} onChange={(e) => setOccurredOn(e.target.value)} required />
+          <Field label="Date" htmlFor={`${formId}-date`} error={serverError?.field === "occurredOn" ? serverError.message : live.message("occurredOn", setOccurredOn)}>
+            <Input id={`${formId}-date`} type="date" value={occurredOn} onChange={(e) => setOccurredOn(e.target.value)} {...live.inputProps("occurredOn")} required />
           </Field>
           <Field label="Firm" htmlFor={`${formId}-firm`}>
             <Select id={`${formId}-firm`} value={firmId} onChange={(e) => setFirmId(e.target.value)}>
@@ -347,18 +360,24 @@ function TransactionFormDialog({
               ))}
             </Select>
           </Field>
-          <Field label="Amount" htmlFor={`${formId}-amount`} error={error?.field === "amount" ? error.message : null}>
-            <Input id={`${formId}-amount`} type="number" min={0} step="any" value={amount} onChange={(e) => setAmount(e.target.value)} required data-autofocus />
+          <Field label="Amount" htmlFor={`${formId}-amount`} error={serverError?.field === "amount" ? serverError.message : live.message("amount", setAmount)}>
+            <Input id={`${formId}-amount`} type="number" min={0} step="any" value={amount} onChange={(e) => setAmount(e.target.value)} {...live.inputProps("amount")} required data-autofocus />
           </Field>
-          <Field label="Currency" htmlFor={`${formId}-currency`}>
-            <Input id={`${formId}-currency`} value={currency} maxLength={3} onChange={(e) => setCurrency(e.target.value.toUpperCase())} required />
+          <Field label="Currency" htmlFor={`${formId}-currency`} error={serverError?.field === "currency" ? serverError.message : live.message("currency", setCurrency)}>
+            <Input id={`${formId}-currency`} value={currency} maxLength={3} onChange={(e) => setCurrency(e.target.value.toUpperCase())} {...live.inputProps("currency")} required />
           </Field>
           {kind.startsWith("payout") ? (
-            <Field label="Payout split (%)" htmlFor={`${formId}-split`} hint="Your share of the payout, if the firm takes a cut.">
-              <Input id={`${formId}-split`} type="number" min={0} max={100} value={payoutSplitPct} onChange={(e) => setPayoutSplitPct(e.target.value)} />
+            <Field
+              label="Payout split (%)"
+              htmlFor={`${formId}-split`}
+              hint="Your share of the payout, if the firm takes a cut."
+              error={serverError?.field === "payoutSplitPct" ? serverError.message : live.message("payoutSplitPct", setPayoutSplitPct)}
+            >
+              <Input id={`${formId}-split`} type="number" min={0} max={100} value={payoutSplitPct} onChange={(e) => setPayoutSplitPct(e.target.value)} {...live.inputProps("payoutSplitPct")} />
             </Field>
           ) : null}
         </div>
+        <ErrorSummary issues={live.visible} labels={TRANSACTION_FIELD_LABELS} fieldId={(key) => `${formId}-${key === "occurredOn" ? "date" : key === "payoutSplitPct" ? "split" : key}`} />
         <Field label="Notes" htmlFor={`${formId}-notes`}>
           <Textarea id={`${formId}-notes`} value={notes} onChange={(e) => setNotes(e.target.value)} rows={2} />
         </Field>

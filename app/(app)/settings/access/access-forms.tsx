@@ -1,25 +1,87 @@
 "use client";
 
-import { useActionState, useState, useTransition } from "react";
+import { useState, useTransition } from "react";
+import { ErrorSummary, useLiveIssues } from "@/components/ui/field-issues";
 import { Button, ConfirmDialog, Field, Input, Notice } from "@/components/ui/ui";
-import { changeAccessCodeAction, logoutAction, revokeSessionAction, signOutEverywhereAction, type ChangeCodeState } from "@/lib/auth/actions";
+import { changeAccessCodeAction, logoutAction, revokeSessionAction, signOutEverywhereAction } from "@/lib/auth/actions";
+import { CHANGE_CODE_FIELD_LABELS, codeStrengthHint, validateChangeCodeForm } from "@/lib/journal/settings-validation";
 
 export function ChangeCodeForm() {
-  const [state, action, pending] = useActionState<ChangeCodeState, FormData>(changeAccessCodeAction, { error: null, success: null });
+  const [current, setCurrent] = useState("");
+  const [next, setNext] = useState("");
+  const [confirm, setConfirm] = useState("");
+  const [pending, startTransition] = useTransition();
+  const [result, setResult] = useState<{ error: string | null; success: string | null }>({ error: null, success: null });
+
+  const live = useLiveIssues(validateChangeCodeForm({ current, next, confirm }));
+  const strength = codeStrengthHint(next);
+
+  function submit(e: React.FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    if (!live.submit()) return;
+    const formData = new FormData();
+    formData.set("current", current);
+    formData.set("next", next);
+    formData.set("confirm", confirm);
+    startTransition(async () => {
+      const res = await changeAccessCodeAction({ error: null, success: null }, formData);
+      setResult(res);
+      if (res.success) {
+        setCurrent("");
+        setNext("");
+        setConfirm("");
+        live.reset();
+      }
+    });
+  }
+
   return (
-    // Remount after a successful change so the fields clear.
-    <form action={action} className="max-w-md space-y-4" key={state.success ? state.at : "form"}>
-      <Field label="Current code" htmlFor="access-current">
-        <Input id="access-current" name="current" type="password" autoComplete="current-password" required maxLength={256} />
+    <form onSubmit={submit} className="max-w-md space-y-4" noValidate>
+      <Field label="Current code" htmlFor="access-current" error={live.message("current")}>
+        <Input
+          id="access-current"
+          name="current"
+          type="password"
+          autoComplete="current-password"
+          maxLength={256}
+          value={current}
+          onChange={(e) => setCurrent(e.target.value)}
+          {...live.inputProps("current")}
+        />
       </Field>
-      <Field label="New code" htmlFor="access-next" hint="Any passphrase of 8 or more characters. Longer is stronger.">
-        <Input id="access-next" name="next" type="password" autoComplete="new-password" required minLength={8} maxLength={256} />
+      <Field
+        label="New code"
+        htmlFor="access-next"
+        hint={!live.show("next") ? "Any passphrase of 8 or more characters. Longer is stronger." : undefined}
+        error={live.message("next")}
+        aside={strength ? <span className={strength.tone === "ok" ? "text-ok" : "text-muted"}>{strength.label}</span> : undefined}
+      >
+        <Input
+          id="access-next"
+          name="next"
+          type="password"
+          autoComplete="new-password"
+          maxLength={256}
+          value={next}
+          onChange={(e) => setNext(e.target.value)}
+          {...live.inputProps("next")}
+        />
       </Field>
-      <Field label="Confirm new code" htmlFor="access-confirm">
-        <Input id="access-confirm" name="confirm" type="password" autoComplete="new-password" required minLength={8} maxLength={256} />
+      <Field label="Confirm new code" htmlFor="access-confirm" error={live.message("confirm")}>
+        <Input
+          id="access-confirm"
+          name="confirm"
+          type="password"
+          autoComplete="new-password"
+          maxLength={256}
+          value={confirm}
+          onChange={(e) => setConfirm(e.target.value)}
+          {...live.inputProps("confirm")}
+        />
       </Field>
-      {state.error ? <Notice tone="error">{state.error}</Notice> : null}
-      {state.success ? <Notice tone="success">{state.success}</Notice> : null}
+      <ErrorSummary issues={live.visible} labels={CHANGE_CODE_FIELD_LABELS} fieldId={(k) => `access-${k}`} />
+      {result.error ? <Notice tone="error">{result.error}</Notice> : null}
+      {result.success ? <Notice tone="success">{result.success}</Notice> : null}
       <div className="flex justify-end">
         <Button type="submit" variant="primary" loading={pending}>
           Change code

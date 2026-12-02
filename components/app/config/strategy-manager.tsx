@@ -1,12 +1,14 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { useState, useTransition } from "react";
+import { useId, useState, useTransition } from "react";
 import { addCommonIctSmcSetupsAction, createStrategyAction, deleteStrategyAction, setStrategyActiveAction, updateStrategyAction } from "@/lib/journal/actions/strategies";
 import { ASSET_CLASSES, type AssetClass } from "@/lib/journal/constants";
+import { STRATEGY_FIELD_LABELS, validateStrategyForm, type StrategyFieldKey } from "@/lib/journal/config-validation";
 import type { StrategyStats } from "@/lib/journal/server/strategies";
 import { useToast } from "@/components/ui/toast";
 import { Badge, Button, Checkbox, ConfirmDialog, Dialog, Field, Input, Panel, Select, Textarea } from "@/components/ui/ui";
+import { ErrorSummary, useLiveIssues } from "@/components/ui/field-issues";
 
 export type StrategyRow = {
   id: string;
@@ -142,7 +144,7 @@ export function StrategyManager({ strategies }: { strategies: StrategyRow[] }) {
         <p className="text-sm text-muted">No strategies or setups yet.</p>
       )}
 
-      {editing ? <StrategyDialog strategy={editing === "new" ? null : editing} onClose={() => setEditing(null)} /> : null}
+      {editing ? <StrategyDialog strategy={editing === "new" ? null : editing} existing={strategies} onClose={() => setEditing(null)} /> : null}
       <ConfirmDialog
         open={!!deleting}
         onClose={() => setDeleting(null)}
@@ -156,9 +158,11 @@ export function StrategyManager({ strategies }: { strategies: StrategyRow[] }) {
   );
 }
 
-function StrategyDialog({ strategy, onClose }: { strategy: StrategyRow | null; onClose: () => void }) {
+function StrategyDialog({ strategy, existing, onClose }: { strategy: StrategyRow | null; existing: StrategyRow[]; onClose: () => void }) {
   const router = useRouter();
   const toast = useToast();
+  const formId = useId();
+  const [error, setError] = useState<{ message: string; field?: string } | null>(null);
   const [form, setForm] = useState({
     kind: strategy?.kind ?? "strategy",
     name: strategy?.name ?? "",
@@ -172,8 +176,19 @@ function StrategyDialog({ strategy, onClose }: { strategy: StrategyRow | null; o
     active: strategy?.active ?? true,
   });
   const [pending, startPending] = useTransition();
+  const fieldId = (key: string) => `${formId}-${key}`;
+  const live = useLiveIssues(
+    validateStrategyForm(
+      { kind: form.kind as "strategy" | "setup", name: form.name, assetClasses: form.assetClasses, checklistLines: form.checklist.split("\n") },
+      existing,
+      strategy?.id,
+    ),
+  );
+  const fieldError = (field: StrategyFieldKey) => (error?.field === field ? error.message : live.message(field, field === "name" ? (v) => setForm((f) => ({ ...f, name: v })) : undefined));
 
   function save() {
+    setError(null);
+    if (!live.submit()) return;
     startPending(async () => {
       const payload = {
         kind: form.kind as "strategy" | "setup",
@@ -190,7 +205,8 @@ function StrategyDialog({ strategy, onClose }: { strategy: StrategyRow | null; o
       };
       const res = strategy ? await updateStrategyAction(strategy.id, payload) : await createStrategyAction(payload);
       if (!res.ok) {
-        toast.show(res.error, "error");
+        setError({ message: res.error, field: res.field });
+        if (!res.field) toast.show(res.error, "error");
         return;
       }
       toast.show(strategy ? "Saved" : "Created", "success");
@@ -216,24 +232,30 @@ function StrategyDialog({ strategy, onClose }: { strategy: StrategyRow | null; o
         </>
       }
     >
+      {error && !error.field ? <p className="mb-4 text-sm text-danger" role="alert">{error.message}</p> : null}
+      {Object.keys(live.visible).length ? (
+        <div className="mb-4">
+          <ErrorSummary issues={live.visible} labels={STRATEGY_FIELD_LABELS} fieldId={fieldId} />
+        </div>
+      ) : null}
       <div className="grid gap-4 sm:grid-cols-2">
-        <Field label="Kind">
-          <Select value={form.kind} onChange={(e) => setForm((f) => ({ ...f, kind: e.target.value as "strategy" | "setup" }))}>
+        <Field label="Kind" htmlFor={fieldId("kind")}>
+          <Select id={fieldId("kind")} value={form.kind} onChange={(e) => setForm((f) => ({ ...f, kind: e.target.value as "strategy" | "setup" }))}>
             <option value="strategy">Strategy</option>
             <option value="setup">Setup</option>
           </Select>
         </Field>
-        <Field label="Name">
-          <Input data-autofocus value={form.name} onChange={(e) => setForm((f) => ({ ...f, name: e.target.value }))} />
+        <Field label="Name" htmlFor={fieldId("name")} error={fieldError("name")}>
+          <Input id={fieldId("name")} data-autofocus value={form.name} onChange={(e) => setForm((f) => ({ ...f, name: e.target.value }))} {...live.inputProps("name")} />
         </Field>
-        <Field label="Preferred timeframe">
-          <Input value={form.timeframe} onChange={(e) => setForm((f) => ({ ...f, timeframe: e.target.value }))} />
+        <Field label="Preferred timeframe" htmlFor={fieldId("timeframe")}>
+          <Input id={fieldId("timeframe")} value={form.timeframe} onChange={(e) => setForm((f) => ({ ...f, timeframe: e.target.value }))} />
         </Field>
-        <Field label="Preferred session">
-          <Input value={form.session} onChange={(e) => setForm((f) => ({ ...f, session: e.target.value }))} />
+        <Field label="Preferred session" htmlFor={fieldId("session")}>
+          <Input id={fieldId("session")} value={form.session} onChange={(e) => setForm((f) => ({ ...f, session: e.target.value }))} />
         </Field>
       </div>
-      <div className="mt-4">
+      <div className="mt-4" id={fieldId("assetClasses")}>
         <p className="label mb-1.5">Asset classes</p>
         <div className="flex gap-4">
           {ASSET_CLASSES.map((a) => (
@@ -245,19 +267,20 @@ function StrategyDialog({ strategy, onClose }: { strategy: StrategyRow | null; o
             />
           ))}
         </div>
+        {live.message("assetClasses")}
       </div>
       <div className="mt-4 space-y-4">
-        <Field label="Description">
-          <Textarea value={form.description} onChange={(e) => setForm((f) => ({ ...f, description: e.target.value }))} />
+        <Field label="Description" htmlFor={fieldId("description")}>
+          <Textarea id={fieldId("description")} value={form.description} onChange={(e) => setForm((f) => ({ ...f, description: e.target.value }))} />
         </Field>
-        <Field label="Entry rules">
-          <Textarea value={form.entryRules} onChange={(e) => setForm((f) => ({ ...f, entryRules: e.target.value }))} />
+        <Field label="Entry rules" htmlFor={fieldId("entryRules")}>
+          <Textarea id={fieldId("entryRules")} value={form.entryRules} onChange={(e) => setForm((f) => ({ ...f, entryRules: e.target.value }))} />
         </Field>
-        <Field label="Confirmation checklist" hint="One item per line.">
-          <Textarea value={form.checklist} onChange={(e) => setForm((f) => ({ ...f, checklist: e.target.value }))} />
+        <Field label="Confirmation checklist" htmlFor={fieldId("checklist")} hint="One item per line." error={fieldError("checklist")}>
+          <Textarea id={fieldId("checklist")} value={form.checklist} onChange={(e) => setForm((f) => ({ ...f, checklist: e.target.value }))} {...live.inputProps("checklist")} />
         </Field>
-        <Field label="Notes">
-          <Textarea value={form.notes} onChange={(e) => setForm((f) => ({ ...f, notes: e.target.value }))} />
+        <Field label="Notes" htmlFor={fieldId("notes")}>
+          <Textarea id={fieldId("notes")} value={form.notes} onChange={(e) => setForm((f) => ({ ...f, notes: e.target.value }))} />
         </Field>
       </div>
       <div className="mt-4">
