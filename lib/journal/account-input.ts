@@ -7,16 +7,16 @@
 
 import { z } from "zod";
 import { rulesSchema } from "./calc/rules";
+import { checkTimeZone, normalizeCurrency } from "./account-validation";
 import { ACCOUNT_KINDS, ACCOUNT_STATUSES, ASSET_CLASSES, CHALLENGE_TYPES, PHASE_KINDS, VISIBILITIES } from "./constants";
 
 const money = z.number().finite("Enter a number.");
 const optionalMoney = money.nullable().default(null);
+/** "$" → USD, "usd" → USD; then a 3–4 letter code (USDT is allowed). */
 const currencyCode = z
   .string()
-  .trim()
-  .toUpperCase()
-  .min(3, "Use a 3-letter currency code.")
-  .max(3, "Use a 3-letter currency code.");
+  .transform(normalizeCurrency)
+  .pipe(z.string().regex(/^[A-Z]{3,4}$/, "Use a currency code such as USD, EUR, GBP or USDT."));
 
 /** One phase row as drafted in the account form (new or already-saved phases alike). */
 export const phaseDraftSchema = z.object({
@@ -52,7 +52,15 @@ export const accountFieldsSchema = z.object({
   publicNotes: z.string().trim().max(2000).default(""),
   visibility: z.enum(VISIBILITIES),
   publicFields: z.record(z.string(), z.boolean()).default({}),
-  timezone: z.string().trim().min(1, "Choose a time zone.").max(60).default("UTC"),
+  timezone: z
+    .string()
+    .trim()
+    .max(60)
+    .default("UTC")
+    .superRefine((zone, ctx) => {
+      const issue = checkTimeZone(zone);
+      if (issue) ctx.addIssue({ code: "custom", message: issue.suggestion ? `${issue.message} ${issue.suggestion.label}.` : issue.message });
+    }),
   dailyResetTime: z
     .string()
     .trim()

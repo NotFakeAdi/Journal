@@ -34,6 +34,9 @@
   --color-highlight: var(--highlight);
   --color-danger: var(--danger);
   --color-success: var(--success);
+  --color-error: var(--error);
+  --color-warning: var(--warning);
+  --color-ok: var(--ok);
 }
 
 @theme {
@@ -55,6 +58,12 @@
   /* Profit/loss are told apart by sign, label and weight — not by hue. */
   --success: #f8f7f4; /* 50 */
   --danger: #bfbdbb; /* 300 */
+  /* State colours, the only hues outside Graphite (owner's request), for form
+     validation and feedback only, never P&L. All ≥ 5:1 on graphite-900.
+     error: blocks saving · warning: allowed but probably wrong · ok: just corrected / saved. */
+  --error: #e5645c;
+  --warning: #e0a84f;
+  --ok: #5fb07a;
   --gutter: clamp(1rem, 3.2vw, 2.75rem);
   --measure: 40rem;
   color-scheme: dark;
@@ -210,3 +219,30 @@
   from { opacity: 0; transform: translateY(8px); }
   to { opacity: 1; transform: translateY(0); }
 }
+
+/* Field states. Invalid: red box + heavier red underline (aria-invalid="true").
+   data-field-state="warning": amber; "ok": green (a field the user just fixed). */
+input[aria-invalid="true"],
+select[aria-invalid="true"],
+textarea[aria-invalid="true"] {
+  border-color: var(--error) !important;
+  box-shadow: inset 0 -2px 0 var(--error);
+}
+input[aria-invalid="true"]:focus-visible,
+select[aria-invalid="true"]:focus-visible,
+textarea[aria-invalid="true"]:focus-visible {
+  outline-color: var(--error);
+}
+input[data-field-state="warning"],
+select[data-field-state="warning"],
+textarea[data-field-state="warning"] {
+  border-color: var(--warning) !important;
+  box-shadow: inset 0 -2px 0 var(--warning);
+}
+input[data-field-state="ok"],
+select[data-field-state="ok"],
+textarea[data-field-state="ok"] {
+  border-color: var(--ok) !important;
+  transition: border-color 0.3s;
+}
+

@@ -114,7 +114,8 @@ export function Field({
 }: {
   label: ReactNode;
   hint?: ReactNode;
-  error?: string | null;
+  /** A message, or <IssueText> (message + one-click suggestion) from components/ui/field-issues. */
+  error?: ReactNode;
   children: ReactNode;
   htmlFor?: string;
   className?: string;
@@ -130,9 +131,9 @@ export function Field({
       </div>
       {children}
       {error ? (
-        <p className="text-[0.8125rem] text-danger" role="alert">
+        <div className="text-[0.8125rem] text-danger" role="alert">
           {error}
-        </p>
+        </div>
       ) : hint ? (
         <p className="text-[0.8125rem] leading-snug text-muted">{hint}</p>
       ) : null}
