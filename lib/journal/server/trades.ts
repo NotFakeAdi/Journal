@@ -1,12 +1,11 @@
 import "server-only";
-import { grossFromNet } from "../calc/common";
 import { and, asc, desc, eq, gte, ilike, inArray, lte, or, type SQL } from "drizzle-orm";
 import { db, schema, type Database } from "@/db";
 import type { AssetClass, Direction, Publication, TradeStatus } from "../constants";
-import { isNum, round } from "../calc/common";
-import { calculateCrypto, feeFromRate, settlementToAccount, type CryptoSpec } from "../calc/crypto";
+import { blockingIssues, grossFromNet, round, type CalcIssue } from "../calc/common";
+import { calculateCrypto, resolveCryptoFees, type CryptoSpec } from "../calc/crypto";
 import { calculateForex, forexSpecFromInstrument, type ForexSpec } from "../calc/forex";
-import { summarizeFills } from "../calc/fills";
+import { resolvePosition } from "../calc/fills";
 import { forexSession, zonedParts } from "../calc/time";
 import { JournalError, loadJournalSettings, uniqueSlug, type Tx } from "./common";
 import { checkTradeTimes, type CryptoTradeInput, type ForexTradeInput } from "../trade-input";
@@ -16,6 +15,15 @@ import { checkTradeTimes, type CryptoTradeInput, type ForexTradeInput } from "..
  * risk, R, pips/pip value or fees/margin) is recomputed here from the stored
  * inputs with calculateForex/calculateCrypto — numbers sent by a client are
  * never trusted.
+ *
+ * Fills: with fills, the entry/exit/size are their averages (see
+ * resolvePosition); a trade can be saved as closed only when its exit fills add
+ * up to its entry fills. Fill fees are added on top of the entered commission
+ * (Forex) or fees (Crypto), and the stored `commission` is that total, so
+ * net = gross − commission + financing − other costs holds for every row.
+ *
+ * Any blocking calculation issue (see CalcIssue in calc/common.ts) refuses the
+ * save with a JournalError on the issue's field.
  */
 
 type AnyTx = Tx | Database;
@@ -27,6 +35,11 @@ async function loadAccount(tx: AnyTx, accountId: string, assetClass: AssetClass)
     throw new JournalError(`That account is for ${account.assetClass === "forex" ? "Forex" : "Crypto"}, not this asset class.`, "accountId");
   }
   return account;
+}
+
+function refuseBlockingIssues(issues: CalcIssue[], status: string) {
+  const blocking = blockingIssues(issues, status);
+  if (blocking.length) throw new JournalError(blocking[0].message, blocking[0].field);
 }
 
 async function loadPhase(tx: AnyTx, phaseId: string | null | undefined, accountId: string) {
@@ -130,15 +143,18 @@ async function writeForexTrade(tx: Tx, existingId: string | null, input: ForexTr
   const settings = await loadJournalSettings();
   const spec: ForexSpec = forexSpecFromInstrument(instrument);
 
-  let entry = input.entryPrice;
-  let exit = input.exitPrice ?? null;
-  let quantity = input.quantity;
-  if (input.fills.length) {
-    const fs = summarizeFills(input.fills, "linear");
-    if (fs.averageEntry !== null) entry = fs.averageEntry;
-    if (fs.averageExit !== null) exit = fs.averageExit;
-    if (fs.entryQuantity > 0) quantity = fs.entryQuantity;
-  }
+  const position = resolvePosition({
+    status: input.status,
+    entry: input.entryPrice,
+    exit: input.exitPrice ?? null,
+    quantity: input.quantity,
+    fills: input.fills,
+    contractType: "linear",
+    quantityPrecision: instrument.quantityPrecision,
+  });
+  const { entry, exit, quantity } = position;
+  // Fill fees come on top of the entered commission.
+  const commission = round(input.commission + position.fillFees, 8);
 
   const calc = calculateForex(
     {
@@ -150,7 +166,7 @@ async function writeForexTrade(tx: Tx, existingId: string | null, input: ForexTr
       lots: quantity,
       accountCurrency: account.currency,
       balanceAtEntry: input.balanceAtEntry,
-      commission: input.commission,
+      commission,
       swap: input.swap,
       otherCosts: input.otherCosts,
       quoteToAccountRate: input.quoteToAccountRate,
@@ -158,12 +174,13 @@ async function writeForexTrade(tx: Tx, existingId: string | null, input: ForexTr
         input.pnlSource === "manual"
           ? input.manualGross
           : input.pnlSource === "manual_net" && typeof input.manualGross === "number"
-            ? grossFromNet(input.manualGross, { commission: input.commission, financing: input.swap, otherCosts: input.otherCosts })
+            ? grossFromNet(input.manualGross, { commission, financing: input.swap, otherCosts: input.otherCosts })
             : null,
       manualRisk: input.riskBasis === "manual" ? input.manualRisk : null,
     },
     spec,
   );
+  refuseBlockingIssues([...position.issues, ...calc.issues], input.status);
 
   const openedAt = new Date(input.openedAt);
   const closedAt = input.closedAt ? new Date(input.closedAt) : null;
@@ -192,7 +209,7 @@ async function writeForexTrade(tx: Tx, existingId: string | null, input: ForexTr
     plannedRr: calc.plannedRR,
     currency: account.currency,
     grossPnl: input.status === "cancelled" ? null : calc.gross,
-    commission: input.commission,
+    commission,
     financing: input.swap,
     otherCosts: input.otherCosts,
     netPnl: input.status === "cancelled" ? null : calc.net,
@@ -249,46 +266,6 @@ async function writeForexTrade(tx: Tx, existingId: string | null, input: ForexTr
 
 /* -------------------------------- Crypto --------------------------------- */
 
-function resolveCryptoFees(
-  spec: CryptoSpec,
-  input: CryptoTradeInput,
-  accountCurrency: string,
-  entry: number,
-  exit: number | null,
-  quantity: number,
-): { total: number; makerFees: number; takerFees: number } {
-  if (isNum(input.makerFees) || isNum(input.takerFees)) {
-    const maker = input.makerFees ?? 0;
-    const taker = input.takerFees ?? 0;
-    return { total: round(maker + taker), makerFees: round(maker), takerFees: round(taker) };
-  }
-  if (isNum(input.fees)) {
-    // A single entered total with no maker/taker split is recorded as taker fees.
-    return { total: round(input.fees), makerFees: 0, takerFees: round(input.fees) };
-  }
-  const entryRate = input.entryLiquidity === "maker" ? spec.makerFeeRate : spec.takerFeeRate;
-  const exitRate = input.exitLiquidity === "maker" ? spec.makerFeeRate : spec.takerFeeRate;
-  let makerSettlement = 0;
-  let takerSettlement = 0;
-  if (isNum(entryRate) && entry > 0 && quantity > 0) {
-    const amt = feeFromRate(spec, entry, quantity, entryRate);
-    if (input.entryLiquidity === "maker") makerSettlement += amt;
-    else takerSettlement += amt;
-  }
-  if (exit !== null && isNum(exitRate) && quantity > 0) {
-    const amt = feeFromRate(spec, exit, quantity, exitRate);
-    if (input.exitLiquidity === "maker") makerSettlement += amt;
-    else takerSettlement += amt;
-  }
-  if (!makerSettlement && !takerSettlement) return { total: 0, makerFees: 0, takerFees: 0 };
-  const price = exit ?? entry;
-  const makerConv = makerSettlement ? settlementToAccount(makerSettlement, spec, accountCurrency, price, input.settlementToAccountRate) : null;
-  const takerConv = takerSettlement ? settlementToAccount(takerSettlement, spec, accountCurrency, price, input.settlementToAccountRate) : null;
-  const makerFees = round(makerConv?.value ?? 0, 8);
-  const takerFees = round(takerConv?.value ?? 0, 8);
-  return { total: round(makerFees + takerFees, 8), makerFees, takerFees };
-}
-
 export async function createCryptoTrade(input: CryptoTradeInput): Promise<SaveResult> {
   return db().transaction(async (tx) => writeCryptoTrade(tx, null, input));
 }
@@ -319,17 +296,19 @@ async function writeCryptoTrade(tx: Tx, existingId: string | null, input: Crypto
     takerFeeRate: instrument.takerFeeRate,
   };
 
-  let entry = input.entryPrice;
-  let exit = input.exitPrice ?? null;
-  let quantity = input.quantity;
-  if (input.fills.length) {
-    const fs = summarizeFills(input.fills, spec.contractType);
-    if (fs.averageEntry !== null) entry = fs.averageEntry;
-    if (fs.averageExit !== null) exit = fs.averageExit;
-    if (fs.entryQuantity > 0) quantity = fs.entryQuantity;
-  }
+  const position = resolvePosition({
+    status: input.status,
+    entry: input.entryPrice,
+    exit: input.exitPrice ?? null,
+    quantity: input.quantity,
+    fills: input.fills,
+    contractType: spec.contractType,
+    quantityPrecision: instrument.quantityPrecision,
+  });
+  const { entry, exit, quantity } = position;
 
-  const fees = resolveCryptoFees(spec, input, account.currency, entry, exit, quantity);
+  // Entered (or rate-estimated) fees plus the fills' own fees; see resolveCryptoFees.
+  const fees = resolveCryptoFees(spec, { ...input, fillFees: position.fillFees }, account.currency, entry, exit, quantity);
 
   const calc = calculateCrypto(
     {
@@ -343,7 +322,7 @@ async function writeCryptoTrade(tx: Tx, existingId: string | null, input: Crypto
       balanceAtEntry: input.balanceAtEntry,
       leverage: input.leverage,
       // A final broker P&L already includes fees: never estimate extra ones from the rates.
-      fees: input.pnlSource === "manual_net" ? (fees.total ?? 0) : fees.total,
+      fees: fees.total,
       entryLiquidity: input.entryLiquidity,
       exitLiquidity: input.exitLiquidity,
       funding: input.funding,
@@ -353,12 +332,13 @@ async function writeCryptoTrade(tx: Tx, existingId: string | null, input: Crypto
         input.pnlSource === "manual"
           ? input.manualGross
           : input.pnlSource === "manual_net" && typeof input.manualGross === "number"
-            ? grossFromNet(input.manualGross, { commission: fees.total ?? 0, financing: input.funding, otherCosts: input.otherCosts })
+            ? grossFromNet(input.manualGross, { commission: fees.total, financing: input.funding, otherCosts: input.otherCosts })
             : null,
       manualRisk: input.riskBasis === "manual" ? input.manualRisk : null,
     },
     spec,
   );
+  refuseBlockingIssues([...position.issues, ...fees.issues, ...calc.issues], input.status);
 
   const openedAt = new Date(input.openedAt);
   const closedAt = input.closedAt ? new Date(input.closedAt) : null;
@@ -744,16 +724,19 @@ export async function listTrades(filter: TradeListFilter): Promise<TradeListResu
   ]);
 
   // Totals are kept per currency: money in different currencies is never added together.
-  const netByCurrency: Record<string, number> = {};
-  let totalR = 0;
+  // Summed unrounded, rounded once at the end (rounding each step drifts).
+  const rawNet: Record<string, number> = {};
+  let rawR = 0;
   let rCount = 0;
   for (const row of totalsRows) {
-    if (typeof row.net === "number") netByCurrency[row.currency] = round((netByCurrency[row.currency] ?? 0) + row.net, 2);
+    if (typeof row.net === "number") rawNet[row.currency] = (rawNet[row.currency] ?? 0) + row.net;
     if (typeof row.r === "number") {
-      totalR = round(totalR + row.r, 2);
+      rawR += row.r;
       rCount += 1;
     }
   }
+  const netByCurrency: Record<string, number> = Object.fromEntries(Object.entries(rawNet).map(([c, v]) => [c, round(v, 2)]));
+  const totalR = round(rawR, 2);
 
   const total = totalsRows.length;
   return {

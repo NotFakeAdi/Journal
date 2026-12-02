@@ -8,7 +8,7 @@ import { closeTime, summarize, type Summary } from "../calc/metrics";
 import { evaluatePhase, parseRules, type PhaseEvaluation, type PhaseRules, type Snapshot } from "../calc/rules";
 import type { AccountStatus, AssetClass, PhaseKind, PhaseStatus, TransactionKind, Visibility } from "../constants";
 import { PUBLIC_ACCOUNT_FIELDS } from "../constants";
-import { JournalError, toDateKey, uniqueSlug } from "./common";
+import { JournalError, loadMetricOptions, toDateKey, uniqueSlug } from "./common";
 import { loadTradeFacts, type JournalTradeFact } from "./facts";
 
 /**
@@ -224,19 +224,20 @@ export async function listAccountsWithStats(filter: AccountFilter = {}): Promise
   if (!accounts.length) return [];
   const ids = accounts.map((a) => a.id);
 
-  const [activePhases, trades] = await Promise.all([
+  const [activePhases, trades, metricOptions] = await Promise.all([
     db()
       .select({ accountId: schema.tjAccountPhases.accountId, name: schema.tjAccountPhases.name, status: schema.tjAccountPhases.status })
       .from(schema.tjAccountPhases)
       .where(and(inArray(schema.tjAccountPhases.accountId, ids), eq(schema.tjAccountPhases.status, "active"))),
     loadTradeFacts({ accountIds: ids }),
+    loadMetricOptions(),
   ]);
   const phaseByAccount = new Map(activePhases.map((p) => [p.accountId, p]));
   const tradesByAccount = new Map<string, JournalTradeFact[]>();
   for (const t of trades) tradesByAccount.set(t.accountId, [...(tradesByAccount.get(t.accountId) ?? []), t]);
 
   return accounts.map((a) => {
-    const summary = summarize(tradesByAccount.get(a.id) ?? []);
+    const summary = summarize(tradesByAccount.get(a.id) ?? [], metricOptions);
     const phase = phaseByAccount.get(a.id);
     return {
       ...a,
@@ -274,16 +275,17 @@ export async function getAccountDetail(id: string): Promise<AccountDetail | null
   if (!accountRow) return null;
   const account = toAccountRow(accountRow);
 
-  const [phaseRows, snapshotRows, allTrades, txns] = await Promise.all([
+  const [phaseRows, snapshotRows, allTrades, txns, metricOptions] = await Promise.all([
     db().select().from(schema.tjAccountPhases).where(eq(schema.tjAccountPhases.accountId, id)).orderBy(asc(schema.tjAccountPhases.position)),
     db().select().from(schema.tjAccountSnapshots).where(eq(schema.tjAccountSnapshots.accountId, id)).orderBy(desc(schema.tjAccountSnapshots.takenAt)),
     loadTradeFacts({ accountIds: [id] }),
     db().select().from(schema.tjTransactions).where(eq(schema.tjTransactions.accountId, id)),
+    loadMetricOptions(),
   ]);
 
   const phases = phaseRows.map(toPhaseRow).map((phase) => ({
     ...phase,
-    summary: summarize(allTrades.filter((t) => t.phaseId === phase.id)),
+    summary: summarize(allTrades.filter((t) => t.phaseId === phase.id), metricOptions),
   }));
   const currentPhase = phases.find((p) => p.status === "active") ?? null;
   const snapshots: SnapshotRow[] = snapshotRows.map((s) => ({
@@ -318,7 +320,7 @@ export async function getAccountDetail(id: string): Promise<AccountDetail | null
     phases,
     currentPhase,
     currentPhaseEvaluation,
-    accountSummary: summarize(allTrades),
+    accountSummary: summarize(allTrades, metricOptions),
     snapshots,
     trades: [...allTrades].sort((a, b) => closeTime(b) - closeTime(a)).slice(0, 25),
     economics: economics(txns.map((t) => ({ kind: t.kind as TransactionKind, amount: t.amount, currency: t.currency }))),

@@ -15,8 +15,9 @@ import { useEffect, useId, useRef, useState, useSyncExternalStore, useTransition
 import { createCryptoTradeAction, createForexTradeAction, deleteTradeAction, duplicateTradeAction, updateCryptoTradeAction, updateForexTradeAction } from "@/lib/journal/actions/trades";
 import { createMistakeTagAction } from "@/lib/journal/actions/tags";
 import { createCryptoInstrumentAction } from "@/lib/journal/actions/instruments";
-import { calculateCrypto, feeFromRate, guessCryptoPair, type CryptoSpec } from "@/lib/journal/calc/crypto";
-import { grossFromNet, round } from "@/lib/journal/calc/common";
+import { calculateCrypto, feeFromRate, guessCryptoPair, resolveCryptoFees, type CryptoSpec } from "@/lib/journal/calc/crypto";
+import { blockingIssues, grossFromNet, round, type CalcIssue } from "@/lib/journal/calc/common";
+import { resolvePosition } from "@/lib/journal/calc/fills";
 import { calculateForex, forexSpecFromInstrument, needsQuoteRate } from "@/lib/journal/calc/forex";
 import { FOREX_SESSIONS, PLAN_FOLLOWED, SESSION_LABELS, TIMEFRAMES } from "@/lib/journal/constants";
 import type { TradeOptions } from "@/lib/journal/server/trade-options";
@@ -147,6 +148,21 @@ export function TradeForm({
   const needsForexRate = !!forexSpec && needsQuoteRate(forexSpec, accountCurrency);
 
   /* ------------------------------ Live calc ------------------------------ */
+  // Same rules as the server (server/trades.ts): fills set the averages and the size,
+  // a closed trade's exit fills must match its entry fills, fill fees come on top.
+  const position = resolvePosition({
+    status: form.status,
+    entry: num(form.entryPrice) ?? 0,
+    exit: form.status === "open" ? null : (num(form.exitPrice) ?? null),
+    quantity: num(form.quantity) ?? 0,
+    fills: form.fills
+      .filter((f) => f.price && f.quantity && f.executedAt)
+      .map((f) => ({ side: f.side, price: num(f.price) ?? 0, quantity: num(f.quantity) ?? 0, fee: num(f.fee) ?? 0 })),
+    contractType: (instrument?.contractType ?? "linear") as "linear" | "inverse",
+    quantityPrecision: instrument?.quantityPrecision,
+  });
+  const forexCommission = round((num(form.commission) ?? 0) + position.fillFees, 8);
+
   const manualGrossFor = (fees: number | undefined, financing: number | undefined) =>
     form.pnlSource === "manual"
       ? num(form.manualGross)
@@ -159,18 +175,18 @@ export function TradeForm({
       ? calculateForex(
           {
             direction: form.direction,
-            entry: num(form.entryPrice) ?? 0,
-            exit: form.status === "open" ? null : num(form.exitPrice),
+            entry: position.entry,
+            exit: position.exit,
             stop: num(form.stopLoss),
             target: num(form.takeProfit),
-            lots: num(form.quantity) ?? 0,
+            lots: position.quantity,
             accountCurrency,
             balanceAtEntry: num(form.balanceAtEntry),
-            commission: num(form.commission),
+            commission: forexCommission,
             swap: num(form.swap),
             otherCosts: num(form.otherCosts),
-            quoteToAccountRate: num(form.quoteToAccountRate),
-            manualGross: manualGrossFor(num(form.commission), num(form.swap)),
+            quoteToAccountRate: needsForexRate ? num(form.quoteToAccountRate) : null,
+            manualGross: manualGrossFor(forexCommission, num(form.swap)),
             manualRisk: form.riskBasis === "manual" ? num(form.manualRisk) : null,
           },
           forexSpec,
@@ -190,21 +206,38 @@ export function TradeForm({
           takerFeeRate: instrument.takerFeeRate,
         }
       : null;
-  const enteredFees =
-    num(form.makerFees) !== undefined || num(form.takerFees) !== undefined ? round((num(form.makerFees) ?? 0) + (num(form.takerFees) ?? 0)) : num(form.fees);
+  const cryptoFees = cryptoSpec
+    ? resolveCryptoFees(
+        cryptoSpec,
+        {
+          fees: num(form.fees),
+          makerFees: num(form.makerFees),
+          takerFees: num(form.takerFees),
+          entryLiquidity: form.entryLiquidity,
+          exitLiquidity: form.exitLiquidity,
+          settlementToAccountRate: num(form.settlementToAccountRate),
+          fillFees: position.fillFees,
+        },
+        accountCurrency,
+        position.entry,
+        position.exit,
+        position.quantity,
+      )
+    : null;
+  const enteredFees = cryptoFees?.total;
   const cryptoResult = cryptoSpec
     ? calculateCrypto(
         {
           direction: form.direction,
-          entry: num(form.entryPrice) ?? 0,
-          exit: form.status === "open" ? null : num(form.exitPrice),
+          entry: position.entry,
+          exit: position.exit,
           stop: num(form.stopLoss),
           target: num(form.takeProfit),
-          quantity: num(form.quantity) ?? 0,
+          quantity: position.quantity,
           accountCurrency,
           balanceAtEntry: num(form.balanceAtEntry),
           leverage: num(form.leverage),
-          fees: form.pnlSource === "manual_net" ? (enteredFees ?? 0) : enteredFees,
+          fees: enteredFees,
           entryLiquidity: form.entryLiquidity,
           exitLiquidity: form.exitLiquidity,
           funding: num(form.funding),
@@ -217,6 +250,10 @@ export function TradeForm({
       )
     : null;
   const result = forexResult ?? cryptoResult;
+  /** Everything the preview found, fills and fees included; blocking ones stop the save (as on the server). */
+  const allIssues: CalcIssue[] = [...position.issues, ...(cryptoFees?.issues ?? []), ...(result?.issues ?? [])];
+  const blocking = blockingIssues(allIssues, form.status);
+  const blockingFor = (field: string) => blocking.find((i) => i.field === field)?.message;
   const estimatedEntryFee =
     cryptoSpec && instrument && !form.fees && !form.makerFees && !form.takerFees && num(form.entryPrice) && num(form.quantity)
       ? (() => {
@@ -241,7 +278,8 @@ export function TradeForm({
       if (!(num(form.exitPrice)! > 0) && !hasManual) out.push({ field: "exitPrice", message: "A closed trade needs an exit price, or the broker's P&L." });
     }
     if (form.openedAt && form.closedAt && new Date(form.closedAt) < new Date(form.openedAt)) out.push({ field: "closedAt", message: "The close time can't be before the open time." });
-    for (const issue of result?.issues ?? []) if (issue.field === "stopLoss") out.push(issue);
+    // Every blocking calculation issue, exactly as the server refuses them (calc/common.ts blockingIssues).
+    for (const issue of blocking) if (!out.some((o) => o.field === issue.field)) out.push({ field: issue.field, message: issue.message });
     return out;
   }
 
@@ -606,7 +644,7 @@ export function TradeForm({
                   </div>
                 ) : null}
               </F>
-              <F field="stopLoss" label="Stop loss" error={errorFor("stopLoss") ?? result?.issues.find((i) => i.field === "stopLoss")?.message}>
+              <F field="stopLoss" label="Stop loss" error={errorFor("stopLoss") ?? blockingFor("stopLoss")}>
                 <Input inputMode="decimal" value={form.stopLoss} onChange={(e) => set("stopLoss", e.target.value)} />
               </F>
               <F field="takeProfit" label="Take profit">
@@ -668,7 +706,16 @@ export function TradeForm({
               ) : null}
               {assetClass === "forex" ? (
                 <>
-                  <F field="commission" label={`Commission (${accountCurrency})`} hint={suggestedCommission != null ? `Pair rate × lots = ${suggestedCommission}` : "A positive cost."}>
+                  <F
+                    field="commission"
+                    label={`Commission (${accountCurrency})`}
+                    hint={[
+                      suggestedCommission != null ? `Pair rate × lots = ${suggestedCommission}.` : "A positive cost.",
+                      position.fillFees ? `Fill fees of ${fmt(position.fillFees, accountCurrency)} are added on top: ${fmt(forexCommission, accountCurrency)} in total.` : "",
+                    ]
+                      .filter(Boolean)
+                      .join(" ")}
+                  >
                     <div className="flex gap-1.5">
                       <Input inputMode="decimal" value={form.commission} onChange={(e) => set("commission", e.target.value)} />
                       {suggestedCommission != null && form.commission !== String(suggestedCommission) ? (
@@ -684,7 +731,18 @@ export function TradeForm({
                 </>
               ) : (
                 <>
-                  <F field="fees" label="Fees (total)" hint={estimatedEntryFee != null ? `Blank = estimated from the rates (entry ≈ ${round(estimatedEntryFee, 6)} ${instrument?.settlementCurrency})` : "Blank = estimated from the instrument's rates."}>
+                  <F
+                    field="fees"
+                    label={`Fees (total, ${accountCurrency})`}
+                    error={errorFor("fees") ?? blockingFor("fees")}
+                    hint={
+                      position.fillFees
+                        ? `Fill fees of ${fmt(position.fillFees, accountCurrency)} are added on top of what you enter here (blank = the fill fees only): ${fmt(cryptoFees?.total, accountCurrency)} in total.`
+                        : estimatedEntryFee != null
+                          ? `Blank = estimated from the rates (entry ≈ ${round(estimatedEntryFee, 6)} ${instrument?.settlementCurrency})`
+                          : "Blank = estimated from the instrument's rates."
+                    }
+                  >
                     <Input inputMode="decimal" value={form.fees} onChange={(e) => set("fees", e.target.value)} />
                   </F>
                   <F field="funding" label="Funding" hint="Signed: + received, − paid.">
@@ -717,7 +775,7 @@ export function TradeForm({
                 <F
                   field="quoteToAccountRate"
                   label={`${forexSpec.quoteCurrency} → ${accountCurrency} rate`}
-                  error={errorFor("quoteToAccountRate") ?? result?.issues.find((i) => i.field === "quoteToAccountRate")?.message}
+                  error={errorFor("quoteToAccountRate") ?? blockingFor("quoteToAccountRate")}
                   hint={`1 ${forexSpec.quoteCurrency} = ? ${accountCurrency}. Needed because the account is in neither ${forexSpec.baseCurrency} nor ${forexSpec.quoteCurrency}; never fetched or guessed.`}
                 >
                   <Input inputMode="decimal" value={form.quoteToAccountRate} onChange={(e) => set("quoteToAccountRate", e.target.value)} />
@@ -727,14 +785,25 @@ export function TradeForm({
                 <F
                   field="settlementToAccountRate"
                   label={`${instrument.settlementCurrency} → ${accountCurrency} rate`}
-                  error={result?.issues.find((i) => i.field === "settlementToAccountRate")?.message}
+                  error={errorFor("settlementToAccountRate") ?? blockingFor("settlementToAccountRate")}
                 >
                   <Input inputMode="decimal" value={form.settlementToAccountRate} onChange={(e) => set("settlementToAccountRate", e.target.value)} />
                 </F>
               ) : null}
             </div>
 
-            <FillsEditor fills={form.fills} hydrated={hydrated} onChange={(fills) => set("fills", fills)} />
+            <FillsEditor
+              fills={form.fills}
+              hydrated={hydrated}
+              onChange={(fills) => set("fills", fills)}
+              currency={accountCurrency}
+              error={errorFor("fills") ?? blockingFor("fills")}
+              feeNote={
+                position.fillFees
+                  ? `Fill fees (${fmt(position.fillFees, accountCurrency)}) are added on top of the ${assetClass === "forex" ? "commission" : "fees"} entered above.`
+                  : null
+              }
+            />
           </FormSection>
 
           {/* ------------------------- Strategy & analysis ------------------------- */}
@@ -943,10 +1012,10 @@ export function TradeForm({
                 Converted {result.conversion.from}→{result.conversion.to}: {result.conversion.method}.
               </p>
             ) : null}
-            {result?.issues.length ? (
+            {allIssues.length ? (
               <ul className="space-y-1 border-t border-rule-soft px-4 py-2">
-                {result.issues.map((i) => (
-                  <li key={i.field + i.message} className="text-[0.8125rem] text-danger">
+                {allIssues.map((i) => (
+                  <li key={i.field + i.message} className={cx("text-[0.8125rem]", i.severity === "info" ? "text-muted" : "text-danger")}>
                     {i.message}
                   </li>
                 ))}
@@ -1133,12 +1202,26 @@ function Rating({ value, onChange, label }: { value: string; onChange: (v: strin
   );
 }
 
-function FillsEditor({ fills, onChange, hydrated }: { fills: FillRow[]; onChange: (fills: FillRow[]) => void; hydrated: boolean }) {
+function FillsEditor({
+  fills,
+  onChange,
+  hydrated,
+  currency,
+  error,
+  feeNote,
+}: {
+  fills: FillRow[];
+  onChange: (fills: FillRow[]) => void;
+  hydrated: boolean;
+  currency: string;
+  error?: string | null;
+  feeNote?: string | null;
+}) {
   function update(i: number, patch: Partial<FillRow>) {
     onChange(fills.map((f, j) => (j === i ? { ...f, ...patch } : f)));
   }
   return (
-    <div className="mt-6 space-y-2 border-t border-rule-soft pt-4">
+    <div className="mt-6 space-y-2 border-t border-rule-soft pt-4" data-field="fills">
       <div className="flex items-center justify-between">
         <h3 className="label text-muted">Partial entries / exits (optional)</h3>
         <Button size="sm" variant="ghost" onClick={() => onChange([...fills, { side: fills.length ? "exit" : "entry", executedAt: "", price: "", quantity: "", fee: "0", note: "" }])}>
@@ -1154,7 +1237,7 @@ function FillsEditor({ fills, onChange, hydrated }: { fills: FillRow[]; onChange
                 <th className="label py-1.5">Time</th>
                 <th className="label py-1.5">Price</th>
                 <th className="label py-1.5">Quantity</th>
-                <th className="label py-1.5">Fee</th>
+                <th className="label py-1.5">Fee ({currency})</th>
                 <th />
               </tr>
             </thead>
@@ -1192,7 +1275,15 @@ function FillsEditor({ fills, onChange, hydrated }: { fills: FillRow[]; onChange
               ))}
             </tbody>
           </table>
-          <p className="mt-1 text-[0.8125rem] text-muted">With fills, the entry/exit price and size are their averages.</p>
+          <p className="mt-1 text-[0.8125rem] text-muted">
+            With fills, the entry/exit price and size are their averages. A closed trade&apos;s exit fills must add up to its entry fills.
+          </p>
+          {feeNote ? <p className="mt-1 text-[0.8125rem] text-ink-2">{feeNote}</p> : null}
+          {error ? (
+            <p role="alert" className="mt-1 text-[0.8125rem] text-danger">
+              {error}
+            </p>
+          ) : null}
         </div>
       ) : (
         <p className="text-[0.8125rem] text-muted">Scaled in or out? Add each fill and the averages are used.</p>

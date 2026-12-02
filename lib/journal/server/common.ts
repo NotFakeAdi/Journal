@@ -79,7 +79,13 @@ export async function loadJournalSettings(): Promise<JournalSettings> {
   return parseJournalSettings(row?.value);
 }
 
-/** Cached (public pages). */
+/** The saved breakeven thresholds, for every summarize()/outcome() call, so all pages classify trades alike. */
+export async function loadMetricOptions(): Promise<{ breakevenR: number; breakevenAmount: number }> {
+  const { breakevenR, breakevenAmount } = await loadJournalSettings();
+  return { breakevenR, breakevenAmount };
+}
+
+/** Cached. */
 export async function getJournalSettings(): Promise<JournalSettings> {
   "use cache";
   cacheLife("max");

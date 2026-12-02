@@ -2,6 +2,7 @@ import "server-only";
 import { and, desc, eq, inArray } from "drizzle-orm";
 import { db, schema } from "@/db";
 import type { AssetClass } from "../constants";
+import { blockingIssues } from "../calc/common";
 import { calculateCrypto, type CryptoSpec } from "../calc/crypto";
 import { calculateForex, forexSpecFromInstrument, type ForexSpec } from "../calc/forex";
 import { forexSession } from "../calc/time";
@@ -150,8 +151,10 @@ export async function commitImportBatch(input: CommitInput): Promise<CommitResul
         },
         spec,
       );
-      if (result.issues.length) {
-        errorDetail.push({ row: parsed.row, message: result.issues.map((i) => i.message).join(" ") });
+      // Informational issues (e.g. risk left empty without a rate) never reject a row.
+      const blocking = blockingIssues(result.issues, "closed");
+      if (blocking.length) {
+        errorDetail.push({ row: parsed.row, message: blocking.map((i) => i.message).join(" ") });
         continue;
       }
       toInsert.push({
@@ -199,8 +202,10 @@ export async function commitImportBatch(input: CommitInput): Promise<CommitResul
         },
         spec,
       );
-      if (result.issues.length) {
-        errorDetail.push({ row: parsed.row, message: result.issues.map((i) => i.message).join(" ") });
+      // Informational issues (e.g. risk left empty without a rate) never reject a row.
+      const blocking = blockingIssues(result.issues, "closed");
+      if (blocking.length) {
+        errorDetail.push({ row: parsed.row, message: blocking.map((i) => i.message).join(" ") });
         continue;
       }
       toInsert.push({

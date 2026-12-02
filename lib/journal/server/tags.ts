@@ -1,7 +1,7 @@
 import "server-only";
 import { and, asc, eq } from "drizzle-orm";
 import { db, schema } from "@/db";
-import { round } from "../calc/common";
+import { round, totalsByKey } from "../calc/common";
 import { JournalError, uniqueSlug } from "./common";
 
 /** Mistake tags (tj_tags, kind "mistake"): CRUD plus trade count and R/net impact. */
@@ -21,17 +21,10 @@ export async function mistakeTagStats(tagId: string): Promise<MistakeTagStats> {
     .from(schema.tjTradeTags)
     .innerJoin(t, eq(t.id, schema.tjTradeTags.tradeId))
     .where(and(eq(schema.tjTradeTags.tagId, tagId), eq(t.status, "closed")));
-  const netByCurrency: Record<string, number> = {};
-  let totalR = 0;
-  let rCount = 0;
-  for (const row of rows) {
-    if (typeof row.net === "number") netByCurrency[row.currency] = round((netByCurrency[row.currency] ?? 0) + row.net, 2);
-    if (typeof row.r === "number") {
-      totalR = round(totalR + row.r, 2);
-      rCount += 1;
-    }
-  }
-  return { trades: rows.length, totalR: rCount ? totalR : null, netByCurrency };
+  // Summed unrounded, rounded once (see totalsByKey).
+  const netByCurrency = totalsByKey(rows, (row) => row.currency, (row) => row.net);
+  const rs = rows.flatMap((row) => (typeof row.r === "number" ? [row.r] : []));
+  return { trades: rows.length, totalR: rs.length ? round(rs.reduce((s, x) => s + x, 0), 2) : null, netByCurrency };
 }
 
 export async function createMistakeTag(input: MistakeTagInput) {

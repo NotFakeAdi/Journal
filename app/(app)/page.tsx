@@ -161,7 +161,10 @@ async function Content() {
           <Stat label="Combined trades (R)" value={overview.combined.rTrades} />
           <Stat label="Total R" value={overview.combined.totalR ?? "—"} />
           <Stat label="Average R" value={overview.combined.averageR ?? "—"} />
-          <Stat label={`Net, converted to ${overview.combined.converted?.currency ?? ""}`} value={overview.combined.converted?.total ?? "—"} />
+          <Stat
+            label={`Net, converted to ${overview.combined.converted?.currency ?? ""}`}
+            value={overview.combined.converted && !overview.combined.converted.missing.length && overview.combined.converted.total !== null ? overview.combined.converted.total : "—"}
+          />
         </StatStrip>
         <div className="mt-4 space-y-2">
           {overview.combined.netByCurrency.map((c) => (
@@ -171,7 +174,10 @@ async function Content() {
           ))}
           {overview.combined.converted ? <p className="text-[0.8125rem] text-muted">{overview.combined.converted.method}</p> : null}
           {overview.combined.converted?.missing.length ? (
-            <Notice tone="warning">No manual rate for {overview.combined.converted.missing.join(", ")}. Add one in Journal settings to include it.</Notice>
+            <Notice tone="warning">
+              Not converted: {overview.combined.converted.missing.join(", ")} (no manual rate), so there is no combined figure. Each currency is listed above on its own. Add a rate in
+              Journal settings to combine them.
+            </Notice>
           ) : null}
         </div>
       </Section>

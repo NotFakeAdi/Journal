@@ -557,6 +557,139 @@ describe.skipIf(!TEST_URL)("trading journal: trades (Postgres)", () => {
     createdTradeIds.push(res.id);
     await expect(tags.deleteMistakeTag(tag.id)).rejects.toThrow(common.JournalError);
   });
+
+  /* ------------------- Financial-accuracy fixes (hand-worked) ------------------- */
+
+  const fill = (side: "entry" | "exit", price: number, quantity: number, fee = 0, at = "2026-01-05T09:30:00.000Z") => ({ side, executedAt: at, price, quantity, fee, note: "" });
+
+  async function newAccount(assetClass: "forex" | "crypto", currency: string) {
+    const [row] = await dbmod
+      .db()
+      .insert(dbmod.schema.tjAccounts)
+      .values({ slug: `test-fix-${crypto_suffix()}`, nickname: `Fix ${assetClass} ${currency}`, assetClass, currency, startingBalance: 10_000 })
+      .returning();
+    createdAccountIds.push(row.id);
+    return row.id;
+  }
+
+  it("fix 1: refuses a closed trade whose exit fills don't match its entry fills (2 lots in, 1 out)", async () => {
+    const input = baseForexInput({
+      entryPrice: 1.1,
+      exitPrice: 1.11,
+      stopLoss: 1.09,
+      quantity: 2,
+      commission: 0,
+      swap: 0,
+      fills: [fill("entry", 1.1, 2), fill("exit", 1.11, 1, 0, "2026-01-05T09:45:00.000Z")],
+    });
+    // Used to save net 2000 (2 lots × 100 pips) for a position only half closed.
+    await expect(trades.createForexTrade(input)).rejects.toMatchObject({ name: "JournalError", field: "fills" });
+    // The same fills on an open trade are fine (no realized exit yet).
+    const open = await trades.createForexTrade({ ...input, status: "open", exitPrice: null, closedAt: null });
+    createdTradeIds.push(open.id);
+    const detail = await trades.getTradeDetail(open.id);
+    expect(detail?.trade.exitPrice).toBeNull();
+    expect(detail?.trade.quantity).toBe(2);
+  });
+
+  it("fix 1 + 2: a fully matched close uses the averages, and fill fees are added on top of the commission", async () => {
+    const res = await trades.createForexTrade(
+      baseForexInput({
+        entryPrice: 1.1,
+        exitPrice: 1.115,
+        stopLoss: 1.09,
+        quantity: 2,
+        commission: 7,
+        swap: 0,
+        fills: [fill("entry", 1.1, 2, 3), fill("exit", 1.11, 1, 2, "2026-01-05T09:45:00.000Z"), fill("exit", 1.12, 1, 2, "2026-01-05T09:50:00.000Z")],
+      }),
+    );
+    createdTradeIds.push(res.id);
+    const d = (await trades.getTradeDetail(res.id))!;
+    // gross = (1.115 − 1.1) × 2 × 100 000 = 3000; commission = 7 + (3 + 2 + 2) = 14; net = 2986.
+    expect(d.trade.grossPnl).toBe(3000);
+    expect(d.trade.commission).toBe(14);
+    expect(d.trade.netPnl).toBe(2986);
+    // Editing reloads the entered commission (7), so saving again never double counts.
+    const { tradeDetailToFormInitial } = await import("@/components/app/trades/trade-form-types");
+    expect(tradeDetailToFormInitial(d).commission).toBe("7");
+  });
+
+  it("fix 2: crypto fill fees are added to the entered fees; with no entered fees they replace the rate estimate", async () => {
+    const fills = [fill("entry", 100, 10, 0.4, "2026-01-06T09:00:00.000Z"), fill("exit", 110, 10, 0.6, "2026-01-06T10:00:00.000Z")];
+    const entered = await trades.createCryptoTrade(baseCryptoInput({ fees: 2, fills }));
+    const fromFills = await trades.createCryptoTrade(baseCryptoInput({ fills }));
+    createdTradeIds.push(entered.id, fromFills.id);
+    const a = (await trades.getTradeDetail(entered.id))!;
+    // gross (110 − 100) × 10 = 100; fees 2 + 0.4 + 0.6 = 3; net 97.
+    expect(a.trade.commission).toBe(3);
+    expect(a.trade.netPnl).toBe(97);
+    expect(a.crypto?.takerFees).toBe(2);
+    const b = (await trades.getTradeDetail(fromFills.id))!;
+    // Fill fees only (1), not 1 + the 1.05 rate estimate.
+    expect(b.trade.commission).toBe(1);
+    expect(b.trade.netPnl).toBe(99);
+  });
+
+  it("fix 4: blocking calculation issues refuse the save with the issue's field", async () => {
+    // Stop above a long's entry.
+    await expect(trades.createForexTrade(baseForexInput({ stopLoss: 1.09 }))).rejects.toMatchObject({ field: "stopLoss" });
+    // EURUSD on a GBP account, closed, no rate: P&L can't be valued.
+    const gbp = await newAccount("forex", "GBP");
+    await expect(trades.createForexTrade(baseForexInput({ accountId: gbp, phaseId: null }))).rejects.toMatchObject({ field: "quoteToAccountRate" });
+    // …but an open one is saved; its risk is just left empty (informational).
+    const open = await trades.createForexTrade(baseForexInput({ accountId: gbp, phaseId: null, status: "open", exitPrice: null, closedAt: null }));
+    createdTradeIds.push(open.id);
+    expect((await trades.getTradeDetail(open.id))?.trade.initialRisk).toBeNull();
+    // Spot short.
+    const spot = await instruments.createCryptoInstrument({
+      symbol: `SPOTUSDT-${crypto_suffix()}`,
+      displayName: "Test spot",
+      baseAsset: "SPOT",
+      quoteCurrency: "USDT",
+      marketType: "spot",
+      contractType: "linear",
+      settlementCurrency: "USDT",
+      contractSize: 1,
+      pricePrecision: 2,
+      quantityPrecision: 3,
+      quantityUnit: "coins",
+      makerFeeRate: null,
+      takerFeeRate: null,
+      notes: "",
+      active: true,
+    });
+    createdInstrumentIds.push(spot.id);
+    await expect(
+      trades.createCryptoTrade(baseCryptoInput({ instrumentId: spot.id, direction: "short", entryPrice: 110, exitPrice: 100, stopLoss: 115, leverage: null })),
+    ).rejects.toMatchObject({ field: "direction" });
+  });
+
+  it("fix 10: USDT rate fees on a EUR account with no rate and a manual P&L are refused, never stored as 0", async () => {
+    const eur = await newAccount("crypto", "EUR");
+    const input = baseCryptoInput({ accountId: eur, pnlSource: "manual_net", manualGross: 50 });
+    await expect(trades.createCryptoTrade(input)).rejects.toMatchObject({ field: "fees" });
+    // With a USDT→EUR rate of 0.9: fees 1.05 × 0.9 = 0.945 EUR, net stays the broker's 50.
+    const withRate = await trades.createCryptoTrade({ ...input, settlementToAccountRate: 0.9 });
+    createdTradeIds.push(withRate.id);
+    const d = (await trades.getTradeDetail(withRate.id))!;
+    expect(d.trade.commission).toBeCloseTo(0.945, 8);
+    expect(d.trade.netPnl).toBe(50);
+    // Fees entered in EUR need no rate.
+    const entered = await trades.createCryptoTrade({ ...input, fees: 1.2 });
+    createdTradeIds.push(entered.id);
+    expect((await trades.getTradeDetail(entered.id))?.trade.commission).toBe(1.2);
+  });
+
+  it("fix 9: list totals are summed first and rounded once (3 × 10.125 → 30.38, not 30.39)", async () => {
+    const acc = await newAccount("forex", "USD");
+    for (let i = 0; i < 3; i++) {
+      const res = await trades.createForexTrade(baseForexInput({ accountId: acc, phaseId: null, commission: 0, swap: 0, pnlSource: "manual_net", manualGross: 10.125 }));
+      createdTradeIds.push(res.id);
+    }
+    const list = await trades.listTrades({ accountId: acc, pageSize: 50 });
+    expect(list.totals.netByCurrency).toEqual({ USD: 30.38 });
+  });
 });
 
 function crypto_suffix(): string {

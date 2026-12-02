@@ -145,6 +145,13 @@ export function calculateForex(input: ForexInput, spec: ForexSpec = EURUSD_SPEC)
     } else {
       // Risk is valued at the stop price (where the loss would be realized).
       initialRisk = quoteToAccount(Math.abs(entry - input.stop) * lots * spec.contractSize, spec, input.accountCurrency, input.stop, input.quoteToAccountRate)?.value ?? null;
+      if (initialRisk === null && !issues.some((i) => i.field === "quoteToAccountRate")) {
+        issues.push({
+          field: "quoteToAccountRate",
+          severity: "info",
+          message: `Risk and R stay empty until a ${spec.quoteCurrency}→${input.accountCurrency.toUpperCase()} rate is entered.`,
+        });
+      }
     }
   }
 

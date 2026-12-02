@@ -3,9 +3,9 @@ import { and, asc, eq, inArray } from "drizzle-orm";
 import { db, schema } from "@/db";
 import { slugify } from "@/lib/slug";
 import type { AssetClass } from "../constants";
-import { round } from "../calc/common";
+import { totalsByKey } from "../calc/common";
 import { summarize } from "../calc/metrics";
-import { JournalError, uniqueSlug } from "./common";
+import { JournalError, loadMetricOptions, uniqueSlug } from "./common";
 import { loadTradeFacts } from "./facts";
 
 /** Strategies & setups (tj_strategies): CRUD plus per-row performance stats. Renaming never alters trades (links are by id). */
@@ -42,17 +42,11 @@ export type StrategyStats = {
 };
 
 export async function strategyStats(strategyId: string): Promise<StrategyStats> {
-  const facts = await loadTradeFacts({ strategyId, includeAll: false });
-  const overall = summarize(facts);
-  const netByCurrency: Record<string, number> = {};
-  for (const f of facts) {
-    if (typeof f.net === "number") netByCurrency[f.currency] = round((netByCurrency[f.currency] ?? 0) + f.net, 2);
-  }
-  const bySession = new Map<string, number>();
-  for (const f of facts) {
-    if (!f.session || typeof f.net !== "number") continue;
-    bySession.set(f.session, round((bySession.get(f.session) ?? 0) + f.net, 2));
-  }
+  const [facts, metricOptions] = await Promise.all([loadTradeFacts({ strategyId, includeAll: false }), loadMetricOptions()]);
+  const overall = summarize(facts, metricOptions);
+  // Summed unrounded, rounded once (see totalsByKey).
+  const netByCurrency = totalsByKey(facts, (f) => f.currency, (f) => f.net);
+  const bySession = new Map(Object.entries(totalsByKey(facts.filter((f) => !!f.session), (f) => f.session as string, (f) => f.net)));
   const bestSession = [...bySession.entries()].sort((a, b) => b[1] - a[1])[0]?.[0] ?? null;
   const mistakeCounts = new Map<string, number>();
   for (const f of facts) for (const m of f.mistakes ?? []) mistakeCounts.set(m, (mistakeCounts.get(m) ?? 0) + 1);

@@ -2,8 +2,9 @@ import "server-only";
 import { and, eq, gte, lte } from "drizzle-orm";
 import { db, schema } from "@/db";
 import type { AssetClass } from "../constants";
-import { isEligible } from "../calc/metrics";
+import { isEligible, outcome, type MetricOptions } from "../calc/metrics";
 import { addDays, monthEnd as calcMonthEnd, weekStart } from "../calc/time";
+import { loadJournalSettings } from "./common";
 import { loadTradeFacts, type JournalTradeFact } from "./facts";
 
 /**
@@ -41,25 +42,25 @@ export type CalendarMonth = {
 
 const pad2 = (n: number) => String(n).padStart(2, "0");
 
-/** Same win/loss/breakeven call as calc/metrics' outcome(), using its default breakeven R. */
-function classify(net: number, r: number | null): "win" | "loss" | "breakeven" {
-  if (typeof r === "number" && Number.isFinite(r)) {
-    if (Math.abs(r) <= 0.05) return "breakeven";
-  }
-  return net > 0 ? "win" : net < 0 ? "loss" : "breakeven";
-}
+const money = (v: number) => Math.round(v * 100) / 100;
+
+/** The shared win/loss/breakeven call (calc/metrics outcome()) with the saved breakeven settings. */
+const classify = (net: number, r: number | null, opts: MetricOptions) => outcome({ net, r }, opts);
 
 /**
  * Pure grid builder: given the trades already loaded for the grid's date
  * range (closed, eligible ones) and the set of dates with a daily journal,
  * builds the Mon–Sun week grid and the month/week totals. Takes no database
- * dependency, so it is unit-testable directly.
+ * dependency, so it is unit-testable directly. `opts` are the saved breakeven
+ * settings (breakevenR / breakevenAmount). Money is summed unrounded and
+ * rounded once per figure.
  */
 export function buildCalendarGrid(
   year: number,
   month: number,
   trades: { tradeDate: string; net: number; r: number | null }[],
   journalDates: Set<string>,
+  opts: MetricOptions = {},
 ): CalendarMonth {
   const monthStartKey = `${year}-${pad2(month)}-01`;
   const monthEndKey = calcMonthEnd(monthStartKey);
@@ -99,7 +100,7 @@ export function buildCalendarGrid(
       let rCount = 0;
       for (const t of dayTrades) {
         net += t.net;
-        const o = classify(t.net, t.r);
+        const o = classify(t.net, t.r, opts);
         if (o === "win") wins += 1;
         else if (o === "loss") losses += 1;
         else breakevens += 1;
@@ -108,10 +109,9 @@ export function buildCalendarGrid(
           rCount += 1;
         }
       }
-      net = Math.round(net * 100) / 100;
       const r = rCount ? Math.round((rSum / rCount) * 100) / 100 : null;
       const inMonth = date >= monthStartKey && date <= monthEndKey;
-      days.push({ date, inMonth, net, trades: dayTrades.length, wins, losses, breakevens, r, hasJournal: journalDates.has(date) });
+      days.push({ date, inMonth, net: money(net), trades: dayTrades.length, wins, losses, breakevens, r, hasJournal: journalDates.has(date) });
       weekNet += net;
       weekTrades += dayTrades.length;
       if (inMonth) {
@@ -130,7 +130,7 @@ export function buildCalendarGrid(
         weekRCount += rCount;
       }
     }
-    weeks.push({ days, total: { net: Math.round(weekNet * 100) / 100, trades: weekTrades, r: weekRCount ? Math.round((weekR / weekRCount) * 100) / 100 : null } });
+    weeks.push({ days, total: { net: money(weekNet), trades: weekTrades, r: weekRCount ? Math.round((weekR / weekRCount) * 100) / 100 : null } });
   }
 
   return {
@@ -140,7 +140,7 @@ export function buildCalendarGrid(
     to: gridEnd,
     weeks,
     monthTotal: {
-      net: Math.round(monthNet * 100) / 100,
+      net: money(monthNet),
       trades: monthTrades,
       wins: monthWins,
       losses: monthLosses,
@@ -173,7 +173,8 @@ export async function loadCalendarMonth(assetClass: AssetClass, year: number, mo
 
   const eligible = facts.filter((t): t is JournalTradeFact & { net: number } => isEligible(t));
   const journalDates = new Set(journalRows.map((r) => r.journalDate));
-  return buildCalendarGrid(year, month, eligible, journalDates);
+  const settings = await loadJournalSettings();
+  return buildCalendarGrid(year, month, eligible, journalDates, { breakevenR: settings.breakevenR, breakevenAmount: settings.breakevenAmount });
 }
 
 export type DayDetail = {
@@ -214,6 +215,7 @@ export function buildCombinedCalendarGrid(
   month: number,
   trades: { tradeDate: string; net: number; currency: string; r: number | null }[],
   journalDates: Set<string>,
+  opts: MetricOptions = {},
 ): CombinedCalendarMonth {
   const monthStartKey = `${year}-${pad2(month)}-01`;
   const monthEndKey = calcMonthEnd(monthStartKey);
@@ -227,8 +229,9 @@ export function buildCombinedCalendarGrid(
     byDate.set(t.tradeDate, list);
   }
 
-  const addCurrency = (acc: Map<string, number>, currency: string, net: number) => acc.set(currency, Math.round(((acc.get(currency) ?? 0) + net) * 100) / 100);
-  const toRows = (acc: Map<string, number>) => [...acc.entries()].map(([currency, net]) => ({ currency, net }));
+  // Raw sums; rounded once when turned into rows.
+  const addCurrency = (acc: Map<string, number>, currency: string, net: number) => acc.set(currency, (acc.get(currency) ?? 0) + net);
+  const toRows = (acc: Map<string, number>) => [...acc.entries()].map(([currency, net]) => ({ currency, net: money(net) }));
 
   const weeks: CombinedCalendarWeek[] = [];
   let monthTrades = 0;
@@ -256,7 +259,7 @@ export function buildCombinedCalendarGrid(
       const dayByCurrency = new Map<string, number>();
       for (const t of dayTrades) {
         addCurrency(dayByCurrency, t.currency, t.net);
-        const o = classify(t.net, t.r);
+        const o = classify(t.net, t.r, opts);
         if (o === "win") wins += 1;
         else if (o === "loss") losses += 1;
         else breakevens += 1;
@@ -328,7 +331,8 @@ export async function loadCombinedCalendarMonth(year: number, month: number, fil
 
   const eligible = facts.filter((t): t is JournalTradeFact & { net: number } => isEligible(t));
   const journalDates = new Set(journalRows.map((r) => r.journalDate));
-  return buildCombinedCalendarGrid(year, month, eligible, journalDates);
+  const settings = await loadJournalSettings();
+  return buildCombinedCalendarGrid(year, month, eligible, journalDates, { breakevenR: settings.breakevenR, breakevenAmount: settings.breakevenAmount });
 }
 
 export type CombinedDayDetail = {

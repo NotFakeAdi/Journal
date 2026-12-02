@@ -101,7 +101,11 @@ export function evaluatePhase(input: EvaluateInput): PhaseEvaluation {
   const dayNet = new Map<string, number>();
   const dayStart = new Map<string, number>();
   const dayEnd = new Map<string, number>();
-  const timeline: { at: number; balance: number; peak: number }[] = [];
+  /** Lowest closed balance reached inside each trading day (after any of its trades). */
+  const dayLow = new Map<string, number>();
+  // One point per trade, in the same order as `trades` (read by index, never by time:
+  // two trades can close in the same second).
+  const timeline: { day: string; balance: number; peak: number }[] = [];
   for (const t of trades) {
     const day = tradingDay(t.closedAt ?? t.openedAt, tz, reset);
     if (!dayStart.has(day)) dayStart.set(day, balance);
@@ -109,7 +113,8 @@ export function evaluatePhase(input: EvaluateInput): PhaseEvaluation {
     peak = Math.max(peak, balance);
     dayNet.set(day, (dayNet.get(day) ?? 0) + t.net);
     dayEnd.set(day, balance);
-    timeline.push({ at: (t.closedAt ?? t.openedAt).getTime(), balance, peak });
+    dayLow.set(day, Math.min(dayLow.get(day) ?? Infinity, balance));
+    timeline.push({ day, balance, peak });
   }
   const closedPnl = balance - startingBalance;
 
@@ -130,17 +135,19 @@ export function evaluatePhase(input: EvaluateInput): PhaseEvaluation {
     });
   }
 
-  // Daily loss
+  // Daily loss: the deepest point a day's closed balance reached below that day's
+  // starting balance, not just where the day finished (−6000 then +3000 is a 6000 loss).
   if (rules.dailyLoss) {
     let worst = 0;
     let worstUse = 0;
     let breachedDay: string | null = null;
-    for (const [day, net] of dayNet) {
-      const allowance = amountOf(rules.dailyLoss, rules.dailyLoss.basis === "day_start_balance" ? (dayStart.get(day) ?? startingBalance) : startingBalance);
-      if (net < worst) worst = net;
-      const use = allowance > 0 ? -net / allowance : 0;
+    for (const [day, start] of dayStart) {
+      const allowance = amountOf(rules.dailyLoss, rules.dailyLoss.basis === "day_start_balance" ? start : startingBalance);
+      const dip = Math.min(0, (dayLow.get(day) ?? start) - start);
+      if (dip < worst) worst = dip;
+      const use = allowance > 0 ? -dip / allowance : 0;
       if (use > worstUse) worstUse = use;
-      if (-net >= allowance && !breachedDay) breachedDay = day;
+      if (dip < 0 && -dip >= allowance && !breachedDay) breachedDay = day;
     }
     const allowance = amountOf(rules.dailyLoss);
     checks.push({
@@ -154,7 +161,7 @@ export function evaluatePhase(input: EvaluateInput): PhaseEvaluation {
       progressPct: round(Math.max(0, worstUse * 100), 1),
       detail: breachedDay
         ? `Closed trades lost the full allowance on ${breachedDay}.`
-        : `Worst day on closed trades: ${money(worst)} (${round(worstUse * 100, 1)}% of the allowance).`,
+        : `Deepest closed-trade loss within a day: ${money(worst)} (${round(worstUse * 100, 1)}% of the allowance).`,
     });
   }
 
@@ -169,10 +176,8 @@ export function evaluatePhase(input: EvaluateInput): PhaseEvaluation {
     let breached = false;
     let eodPeak = startingBalance;
     let lastDay: string | null = null;
-    for (const t of trades) {
-      const point = timeline.find((p) => p.at === (t.closedAt ?? t.openedAt).getTime());
-      if (!point) continue;
-      const day = tradingDay(t.closedAt ?? t.openedAt, tz, reset);
+    for (const point of timeline) {
+      const day = point.day;
       if (lastDay !== null && day !== lastDay) eodPeak = Math.max(eodPeak, dayEnd.get(lastDay) ?? eodPeak);
       lastDay = day;
       const floor = mode === "static" ? startingBalance - allowed : mode === "trailing" ? point.peak - allowed : eodPeak - allowed;

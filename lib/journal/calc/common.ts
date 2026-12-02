@@ -22,6 +22,21 @@ export function round(value: number, places = 8): number {
   return Math.round((value + Number.EPSILON * Math.sign(value)) * f) / f;
 }
 
+/**
+ * Totals per key (e.g. per currency), summed unrounded and rounded once at the
+ * end: rounding a running total at every step drifts (3 × 10.125 → 30.39, not 30.38).
+ */
+export function totalsByKey<T>(rows: Iterable<T>, key: (row: T) => string, value: (row: T) => number | null | undefined, places = 2): Record<string, number> {
+  const raw: Record<string, number> = {};
+  for (const row of rows) {
+    const v = value(row);
+    if (typeof v !== "number" || !Number.isFinite(v)) continue;
+    const k = key(row);
+    raw[k] = (raw[k] ?? 0) + v;
+  }
+  return Object.fromEntries(Object.entries(raw).map(([k, v]) => [k, round(v, places)]));
+}
+
 export function netPnl(gross: number, costs: { commission?: number | null; financing?: number | null; otherCosts?: number | null }): number {
   return round(gross - (costs.commission ?? 0) + (costs.financing ?? 0) - (costs.otherCosts ?? 0));
 }
@@ -57,7 +72,26 @@ export function stopIsValid(direction: Direction, entry: number, stop: number): 
   return direction === "long" ? stop < entry : stop > entry;
 }
 
-export type CalcIssue = { field: string; message: string };
+/**
+ * A problem found while calculating a trade.
+ *
+ * Blocking (the default) means the trade cannot be saved as entered: a figure
+ * would be wrong or missing — no entry/size, a stop on the wrong side, a spot
+ * short, a missing contract size, P&L or fees that cannot be valued in the
+ * account currency without a rate, exit fills that don't match the entries.
+ * `severity: "info"` is shown but never blocks: the trade is still correct,
+ * a derived figure is just left empty (e.g. risk on an open trade that has no
+ * quote→account rate yet, so R stays blank).
+ */
+export type CalcIssue = { field: string; message: string; severity?: "blocking" | "info" };
+
+/** Fields whose issues only concern valuing P&L/fees, which a cancelled trade never stores. */
+const VALUATION_FIELDS = new Set(["quoteToAccountRate", "settlementToAccountRate", "fees"]);
+
+/** The issues that must stop a save, for a trade with this status. Shared by the server and the form. */
+export function blockingIssues(issues: readonly CalcIssue[], status: string): CalcIssue[] {
+  return issues.filter((i) => i.severity !== "info" && !(status === "cancelled" && VALUATION_FIELDS.has(i.field)));
+}
 
 export type CalcResult = {
   /** P&L before costs, in the account currency (null when it cannot be converted). */

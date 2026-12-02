@@ -2,10 +2,10 @@ import "server-only";
 import { and, desc, eq, inArray } from "drizzle-orm";
 import { db, schema } from "@/db";
 import type { AssetClass, Direction, TransactionKind } from "../constants";
-import { byCurrency, groupBy, holdBucket, isEligible, rDistribution, sortByClose, summarize, type GroupRow, type Summary, type TradeFact } from "../calc/metrics";
+import { byCurrency, groupBy, holdBucket, isEligible, outcome, rDistribution, sortByClose, summarize, type GroupRow, type MetricOptions, type Summary, type TradeFact } from "../calc/metrics";
 import { WEEKDAY_LABELS, addDays, monthStart, weekStart, zonedParts } from "../calc/time";
 import { economics, type Economics } from "../calc/economics";
-import { convertTotals } from "../calc/fx";
+import { completeTotal, convertTotals } from "../calc/fx";
 import { loadJournalSettings } from "./common";
 import { loadTradeFacts, type FactFilter, type JournalTradeFact } from "./facts";
 
@@ -82,7 +82,9 @@ export type CurrencyBlock = {
   currency: string;
   summary: Summary;
   equityCurve: { at: string; tradeId: string; net: number; cumulative: number }[];
+  /** Per day: net, counts (shared outcome() with the saved breakeven settings) and the day's average R. */
   daily: { date: string; net: number; trades: number; wins: number; losses: number; breakevens: number; r: number | null }[];
+  /** Per Monday-start week / per month: net and the total R of the period's trades (from the trades, never from daily averages). */
   weekly: { period: string; net: number; trades: number; r: number | null }[];
   monthly: { period: string; net: number; trades: number; r: number | null }[];
   rDistribution: { key: string; count: number }[];
@@ -141,15 +143,20 @@ export type AnalyticsReport = {
   rEquityCurve: { at: string; tradeId: string; r: number; cumulative: number }[];
 };
 
-function rollup<T extends { date: string; net: number; trades: number; r: number | null }>(rows: T[], keyFn: (dateKey: string) => string): { period: string; net: number; trades: number; r: number | null }[] {
+/**
+ * Period totals straight from the trades: net and total R are summed unrounded
+ * and rounded once. (Summing per-day average R would be wrong: Monday +2 and −1,
+ * Tuesday +1 is 2R, not 0.5 + 1 = 1.5R.)
+ */
+export function rollupTrades(trades: { date: string; net: number; r: number | null }[], keyFn: (dateKey: string) => string): { period: string; net: number; trades: number; r: number | null }[] {
   const by = new Map<string, { net: number; trades: number; r: number; rCount: number }>();
-  for (const row of rows) {
-    const key = keyFn(row.date);
+  for (const t of trades) {
+    const key = keyFn(t.date);
     const acc = by.get(key) ?? { net: 0, trades: 0, r: 0, rCount: 0 };
-    acc.net += row.net;
-    acc.trades += row.trades;
-    if (row.r !== null) {
-      acc.r += row.r;
+    acc.net += t.net;
+    acc.trades += 1;
+    if (typeof t.r === "number" && Number.isFinite(t.r)) {
+      acc.r += t.r;
       acc.rCount += 1;
     }
     by.set(key, acc);
@@ -179,15 +186,15 @@ function pnlBuckets(facts: TradeFact[]): { key: string; count: number }[] {
   return buckets.map((b) => ({ key: b.key, count: b.count }));
 }
 
-function currencyBlock(assetClass: AnalyticsScope, currency: string, list: JournalTradeFact[], timeZone: string): CurrencyBlock {
-  const summary = summarize(list);
+function currencyBlock(assetClass: AnalyticsScope, currency: string, list: JournalTradeFact[], timeZone: string, opts: MetricOptions = {}): CurrencyBlock {
+  const summary = summarize(list, opts);
   let cumulative = 0;
   const sorted = [...list]
     .filter((t): t is JournalTradeFact & { net: number } => isEligible(t))
     .sort((a, b) => (a.closedAt ?? a.openedAt).getTime() - (b.closedAt ?? b.openedAt).getTime());
   const equityCurve = sorted.map((t) => {
-    cumulative = Math.round((cumulative + t.net) * 100) / 100;
-    return { at: (t.closedAt ?? t.openedAt).toISOString(), tradeId: t.id, net: Math.round(t.net * 100) / 100, cumulative };
+    cumulative += t.net;
+    return { at: (t.closedAt ?? t.openedAt).toISOString(), tradeId: t.id, net: Math.round(t.net * 100) / 100, cumulative: Math.round(cumulative * 100) / 100 };
   });
   const dayOf = (t: TradeFact) => zonedParts(t.closedAt ?? t.openedAt, timeZone).dateKey;
   const dailyRows: CurrencyBlock["daily"] = [];
@@ -199,8 +206,9 @@ function currencyBlock(assetClass: AnalyticsScope, currency: string, list: Journ
       const row = byDay.get(date) ?? { net: 0, trades: 0, wins: 0, losses: 0, breakevens: 0, rs: [] };
       row.net += t.net;
       row.trades += 1;
-      if (t.net > 0) row.wins += 1;
-      else if (t.net < 0) row.losses += 1;
+      const o = outcome(t, opts);
+      if (o === "win") row.wins += 1;
+      else if (o === "loss") row.losses += 1;
       else row.breakevens += 1;
       if (typeof t.r === "number") row.rs.push(t.r);
       byDay.set(date, row);
@@ -219,20 +227,21 @@ function currencyBlock(assetClass: AnalyticsScope, currency: string, list: Journ
     dailyRows.sort((a, b) => a.date.localeCompare(b.date));
   }
 
-  const weekly = rollup(dailyRows, weekStart);
-  const monthly = rollup(dailyRows, monthStart);
+  const tradeRows = sorted.map((t) => ({ date: dayOf(t), net: t.net, r: t.r }));
+  const weekly = rollupTrades(tradeRows, weekStart);
+  const monthly = rollupTrades(tradeRows, monthStart);
 
-  const byWeekday = groupBy(list, (t) => WEEKDAY_LABELS[zonedParts(t.openedAt, timeZone).weekday]);
-  const byHour = groupBy(list, (t) => String(zonedParts(t.openedAt, timeZone).hour).padStart(2, "0") + ":00");
-  const bySetup = groupBy(list, (t) => (t as JournalTradeFact).setups ?? []);
-  const byStrategy = groupBy(list, (t) => t.strategies ?? []);
-  const byTimeframe = groupBy(list, (t) => t.timeframe || null);
-  const byEmotion = groupBy(list, (t) => t.emotion || null);
-  const byMistake = groupBy(list, (t) => t.mistakes ?? []);
-  const byAccount = groupBy(list, (t) => (t as JournalTradeFact).accountNickname || t.accountId);
-  const byPhase = groupBy(list, (t) => (t as JournalTradeFact).phaseName ?? null);
+  const byWeekday = groupBy(list, (t) => WEEKDAY_LABELS[zonedParts(t.openedAt, timeZone).weekday], opts);
+  const byHour = groupBy(list, (t) => String(zonedParts(t.openedAt, timeZone).hour).padStart(2, "0") + ":00", opts);
+  const bySetup = groupBy(list, (t) => (t as JournalTradeFact).setups ?? [], opts);
+  const byStrategy = groupBy(list, (t) => t.strategies ?? [], opts);
+  const byTimeframe = groupBy(list, (t) => t.timeframe || null, opts);
+  const byEmotion = groupBy(list, (t) => t.emotion || null, opts);
+  const byMistake = groupBy(list, (t) => t.mistakes ?? [], opts);
+  const byAccount = groupBy(list, (t) => (t as JournalTradeFact).accountNickname || t.accountId, opts);
+  const byPhase = groupBy(list, (t) => (t as JournalTradeFact).phaseName ?? null, opts);
 
-  const bySession = assetClass === "forex" ? groupBy(list, (t) => t.session ?? null) : null;
+  const bySession = assetClass === "forex" ? groupBy(list, (t) => t.session ?? null, opts) : null;
   const pips =
     assetClass === "forex"
       ? (() => {
@@ -242,9 +251,9 @@ function currencyBlock(assetClass: AnalyticsScope, currency: string, list: Journ
           return { total, average: Math.round((total / withPips.length) * 10) / 10 };
         })()
       : null;
-  const byInstrument = assetClass === "crypto" ? groupBy(list, (t) => t.instrument) : null;
-  const byHoldBucket = assetClass === "crypto" ? groupBy(list, (t) => holdBucket(t)) : null;
-  const byAssetClass = assetClass === "all" ? groupBy(list, (t) => (t as JournalTradeFact).assetClass) : null;
+  const byInstrument = assetClass === "crypto" ? groupBy(list, (t) => t.instrument, opts) : null;
+  const byHoldBucket = assetClass === "crypto" ? groupBy(list, (t) => holdBucket(t), opts) : null;
+  const byAssetClass = assetClass === "all" ? groupBy(list, (t) => (t as JournalTradeFact).assetClass, opts) : null;
   const fees = assetClass === "crypto" ? summary.commission : null;
   const funding = assetClass === "crypto" ? summary.financing : null;
 
@@ -257,8 +266,8 @@ function currencyBlock(assetClass: AnalyticsScope, currency: string, list: Journ
     monthly,
     rDistribution: rDistribution(list),
     pnlDistribution: pnlBuckets(list),
-    long: list.some((t) => t.direction === "long") ? summarize(list.filter((t) => t.direction === "long")) : null,
-    short: list.some((t) => t.direction === "short") ? summarize(list.filter((t) => t.direction === "short")) : null,
+    long: list.some((t) => t.direction === "long") ? summarize(list.filter((t) => t.direction === "long"), opts) : null,
+    short: list.some((t) => t.direction === "short") ? summarize(list.filter((t) => t.direction === "short"), opts) : null,
     byWeekday,
     byHour,
     bySetup,
@@ -278,8 +287,12 @@ function currencyBlock(assetClass: AnalyticsScope, currency: string, list: Journ
   };
 }
 
+/** The saved breakeven settings, so analytics, the calendar and reviews call wins/losses/breakevens alike. */
+const metricOptionsOf = (settings: { breakevenR: number; breakevenAmount: number }): MetricOptions => ({ breakevenR: settings.breakevenR, breakevenAmount: settings.breakevenAmount });
+
 export async function loadAnalytics(assetClass: AnalyticsScope, filter: AnalyticsFilter = {}): Promise<AnalyticsReport> {
   const settings = await loadJournalSettings();
+  const opts = metricOptionsOf(settings);
   const loaded = await loadTradeFacts(toFactFilter(assetClass, filter));
   const facts = filter.lastN ? sortByClose(loaded.filter(isEligible)).slice(-filter.lastN) : loaded;
   const eligible = facts.filter(isEligible);
@@ -302,8 +315,8 @@ export async function loadAnalytics(assetClass: AnalyticsScope, filter: Analytic
 
   let rCumulative = 0;
   const rEquityCurve = sortByClose(eligible.filter((t) => typeof t.r === "number")).map((t) => {
-    rCumulative = Math.round((rCumulative + (t.r as number)) * 100) / 100;
-    return { at: (t.closedAt ?? t.openedAt).toISOString(), tradeId: t.id, r: Math.round((t.r as number) * 100) / 100, cumulative: rCumulative };
+    rCumulative += t.r as number;
+    return { at: (t.closedAt ?? t.openedAt).toISOString(), tradeId: t.id, r: Math.round((t.r as number) * 100) / 100, cumulative: Math.round(rCumulative * 100) / 100 };
   });
 
   const planFollowed = { yes: 0, no: 0, partial: 0, unknown: 0 };
@@ -329,7 +342,7 @@ export async function loadAnalytics(assetClass: AnalyticsScope, filter: Analytic
     to: filter.lastN ? null : filter.to ?? null,
     lastN: filter.lastN ?? null,
     tradesConsidered: eligible.length,
-    currencies: perCurrency(facts, (list) => currencyBlock(assetClass, list[0]?.currency ?? "", list as JournalTradeFact[], settings.timeZone)).map((x) => x.result),
+    currencies: perCurrency(facts, (list) => currencyBlock(assetClass, list[0]?.currency ?? "", list as JournalTradeFact[], settings.timeZone, opts)).map((x) => x.result),
     planFollowed,
     riskConsistency: {
       avgRiskPct: avg(riskPcts),
@@ -367,12 +380,13 @@ export type DivisionDashboard = {
 
 export async function loadDivisionDashboard(assetClass: AssetClass): Promise<DivisionDashboard> {
   const settings = await loadJournalSettings();
+  const opts = metricOptionsOf(settings);
   const facts = await loadTradeFacts({ assetClass });
   const todayKey = zonedParts(new Date(), settings.timeZone).dateKey;
   const monthStartKey = monthStart(todayKey);
   const weekStartKey = weekStart(todayKey);
 
-  const blocks = perCurrency(facts, (list) => currencyBlock(assetClass, list[0]?.currency ?? "", list as JournalTradeFact[], settings.timeZone));
+  const blocks = perCurrency(facts, (list) => currencyBlock(assetClass, list[0]?.currency ?? "", list as JournalTradeFact[], settings.timeZone, opts));
 
   const todayFacts = facts.filter((t) => isEligible(t) && t.tradeDate === todayKey);
   const weekFacts = facts.filter((t) => isEligible(t) && t.tradeDate >= weekStartKey && t.tradeDate <= todayKey);
@@ -415,9 +429,9 @@ export async function loadDivisionDashboard(assetClass: AssetClass): Promise<Div
     summary: blocks.map((b) => ({ currency: b.currency, value: b.result.summary })),
     equityCurve: blocks.map((b) => ({ currency: b.currency, points: b.result.equityCurve })),
     thisMonthByDay: blocks.map((b) => ({ currency: b.currency, days: b.result.daily.filter((d) => d.date >= monthStartKey) })),
-    today: perCurrency(todayFacts, summarize).map((x) => ({ currency: x.currency, summary: x.result })),
+    today: perCurrency(todayFacts, (l) => summarize(l, opts)).map((x) => ({ currency: x.currency, summary: x.result })),
     todayR: rOf(todayFacts),
-    thisWeek: perCurrency(weekFacts, summarize).map((x) => ({ currency: x.currency, summary: x.result })),
+    thisWeek: perCurrency(weekFacts, (l) => summarize(l, opts)).map((x) => ({ currency: x.currency, summary: x.result })),
     thisWeekR: rOf(weekFacts),
     recentTrades,
     activeAccounts: accountRows.map((a) => ({
@@ -441,6 +455,7 @@ export type JournalOverview = {
     averageR: number | null;
     rTrades: number;
     netByCurrency: { currency: string; amount: number }[];
+    /** `total` is null unless every currency could be converted (a partial sum is never shown as a total); `missing` lists the rest. */
     converted: { currency: string; total: number | null; missing: string[]; method: string } | null;
   };
   accountCounts: { status: string; count: number }[];
@@ -478,14 +493,14 @@ export async function loadJournalOverview(): Promise<JournalOverview> {
     .reverse();
 
   return {
-    forex: { summary: [...byCurrency(forexFacts)].map(([currency, list]) => ({ currency, value: summarize(list) })), trades: forexFacts.filter(isEligible).length },
-    crypto: { summary: [...byCurrency(cryptoFacts)].map(([currency, list]) => ({ currency, value: summarize(list) })), trades: cryptoFacts.filter(isEligible).length },
+    forex: { summary: [...byCurrency(forexFacts)].map(([currency, list]) => ({ currency, value: summarize(list, metricOptionsOf(settings)) })), trades: forexFacts.filter(isEligible).length },
+    crypto: { summary: [...byCurrency(cryptoFacts)].map(([currency, list]) => ({ currency, value: summarize(list, metricOptionsOf(settings)) })), trades: cryptoFacts.filter(isEligible).length },
     combined: {
       totalR: withR.length ? Math.round(withR.reduce((s, t) => s + (t.r as number), 0) * 100) / 100 : null,
       averageR: withR.length ? Math.round((withR.reduce((s, t) => s + (t.r as number), 0) / withR.length) * 100) / 100 : null,
       rTrades: withR.length,
       netByCurrency,
-      converted: converted ? { currency: converted.currency, total: converted.total, missing: converted.missing, method: converted.method } : null,
+      converted: converted ? { currency: converted.currency, total: completeTotal(converted), missing: converted.missing, method: converted.method } : null,
     },
     accountCounts: [...statusCounts.entries()].map(([status, count]) => ({ status, count })),
     recentTrades,

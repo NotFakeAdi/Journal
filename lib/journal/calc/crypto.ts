@@ -74,6 +74,91 @@ export function settlementToAccount(
   return null;
 }
 
+function feeConversionIssue(spec: CryptoSpec, accountCurrency: string): CalcIssue {
+  const from = spec.settlementCurrency.toUpperCase();
+  const to = accountCurrency.toUpperCase();
+  return { field: "fees", message: `The fees from the instrument's rates are in ${from}. Enter a ${from}→${to} rate, or enter the fees in ${to}.` };
+}
+
+export type CryptoFeeInput = {
+  /** One entered total (account currency); recorded as taker fees. */
+  fees?: number | null;
+  makerFees?: number | null;
+  takerFees?: number | null;
+  entryLiquidity?: "maker" | "taker";
+  exitLiquidity?: "maker" | "taker";
+  settlementToAccountRate?: number | null;
+  /** Sum of the fills' own fees (account currency). */
+  fillFees?: number | null;
+};
+
+export type CryptoFees = {
+  /** Everything charged: maker + taker + fill fees. This is the trade's commission. */
+  total: number;
+  /** Entered or rate-estimated breakdown, without the fill fees. */
+  makerFees: number;
+  takerFees: number;
+  fillFees: number;
+  source: "entered" | "fills" | "rates" | "none";
+  issues: CalcIssue[];
+};
+
+/**
+ * The fees a crypto trade pays, in the account currency. Shared by the server
+ * and the form so the preview equals what is saved.
+ *
+ *  - Entered maker/taker amounts win, else one entered total (recorded as taker).
+ *  - Fill fees are added on top of entered fees (they are separate charges, e.g.
+ *    per-execution fees the total did not include).
+ *  - With fill fees and nothing entered, the fill fees are the fees: the rates
+ *    are not used as well, which would count the same fees twice.
+ *  - Otherwise fees are estimated from the instrument's maker/taker rates. Rate
+ *    fees that cannot be converted to the account currency are never taken as
+ *    zero: a blocking issue asks for a rate or for fees in the account currency.
+ */
+export function resolveCryptoFees(
+  spec: CryptoSpec,
+  input: CryptoFeeInput,
+  accountCurrency: string,
+  entry: number,
+  exit: number | null,
+  quantity: number,
+): CryptoFees {
+  const fillFees = round(isNum(input.fillFees) ? input.fillFees : 0);
+  const done = (maker: number, taker: number, source: CryptoFees["source"], issues: CalcIssue[] = []): CryptoFees => ({
+    total: round(maker + taker + fillFees, 8),
+    makerFees: round(maker, 8),
+    takerFees: round(taker, 8),
+    fillFees,
+    source,
+    issues,
+  });
+  if (isNum(input.makerFees) || isNum(input.takerFees)) return done(input.makerFees ?? 0, input.takerFees ?? 0, "entered");
+  if (isNum(input.fees)) return done(0, input.fees, "entered");
+  if (fillFees !== 0) return done(0, 0, "fills");
+
+  const entryRate = input.entryLiquidity === "maker" ? spec.makerFeeRate : spec.takerFeeRate;
+  const exitRate = input.exitLiquidity === "maker" ? spec.makerFeeRate : spec.takerFeeRate;
+  let makerSettlement = 0;
+  let takerSettlement = 0;
+  if (isNum(entryRate) && entry > 0 && quantity > 0) {
+    const amt = feeFromRate(spec, entry, quantity, entryRate);
+    if (input.entryLiquidity === "maker") makerSettlement += amt;
+    else takerSettlement += amt;
+  }
+  if (exit !== null && isNum(exitRate) && quantity > 0) {
+    const amt = feeFromRate(spec, exit, quantity, exitRate);
+    if (input.exitLiquidity === "maker") makerSettlement += amt;
+    else takerSettlement += amt;
+  }
+  if (!makerSettlement && !takerSettlement) return done(0, 0, "none");
+  const price = exit ?? entry;
+  const makerConv = makerSettlement ? settlementToAccount(makerSettlement, spec, accountCurrency, price, input.settlementToAccountRate) : null;
+  const takerConv = takerSettlement ? settlementToAccount(takerSettlement, spec, accountCurrency, price, input.settlementToAccountRate) : null;
+  if ((makerSettlement && !makerConv) || (takerSettlement && !takerConv)) return done(0, 0, "rates", [feeConversionIssue(spec, accountCurrency)]);
+  return done(makerConv?.value ?? 0, takerConv?.value ?? 0, "rates");
+}
+
 export type CryptoInput = {
   direction: Direction;
   entry: number;
@@ -151,6 +236,9 @@ export function calculateCrypto(input: CryptoInput, spec: CryptoSpec): CryptoRes
       if (converted) {
         fees = round(converted.value, 8);
         feeSource = "rates";
+      } else if (settlementFees) {
+        // Never count fees that can't be valued as zero.
+        issues.push(feeConversionIssue(spec, input.accountCurrency));
       }
     }
   }
@@ -164,6 +252,13 @@ export function calculateCrypto(input: CryptoInput, spec: CryptoSpec): CryptoRes
     } else {
       const lossAtStop = Math.abs(settlementPnl(spec, direction, entry, input.stop, quantity));
       initialRisk = settlementToAccount(lossAtStop, spec, input.accountCurrency, input.stop, input.settlementToAccountRate)?.value ?? null;
+      if (initialRisk === null && !issues.some((i) => i.field === "settlementToAccountRate")) {
+        issues.push({
+          field: "settlementToAccountRate",
+          severity: "info",
+          message: `Risk and R stay empty until a ${spec.settlementCurrency.toUpperCase()}→${input.accountCurrency.toUpperCase()} rate is entered.`,
+        });
+      }
     }
   }
 

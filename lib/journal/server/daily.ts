@@ -3,6 +3,7 @@ import { and, desc, eq, gt, lt } from "drizzle-orm";
 import { db, schema } from "@/db";
 import type { AssetClass } from "../constants";
 import { isEligible, outcome } from "../calc/metrics";
+import { loadJournalSettings } from "./common";
 import { loadTradeFacts, type JournalTradeFact } from "./facts";
 
 /** Daily journal reads for /daily (list + editor). Every entry is private. */
@@ -65,7 +66,8 @@ export type DailyEditorData = {
 
 /** Trades of `date` for `assetClass` (an owner-only view of that day; there is no draft/published split any more). */
 export async function getDailyEditorData(assetClass: AssetClass, date: string): Promise<DailyEditorData> {
-  const [journal, trades] = await Promise.all([getDailyJournalRow(assetClass, date), loadTradeFacts({ assetClass, from: date, to: date, includeAll: true })]);
+  const [journal, trades, settings] = await Promise.all([getDailyJournalRow(assetClass, date), loadTradeFacts({ assetClass, from: date, to: date, includeAll: true }), loadJournalSettings()]);
+  const opts = { breakevenR: settings.breakevenR, breakevenAmount: settings.breakevenAmount };
   const eligible = trades.filter((t): t is JournalTradeFact & { net: number } => isEligible(t));
   const netByCurrency: Record<string, number> = {};
   let wins = 0;
@@ -74,8 +76,8 @@ export async function getDailyEditorData(assetClass: AssetClass, date: string): 
   let rSum = 0;
   let rCount = 0;
   for (const t of eligible) {
-    netByCurrency[t.currency] = Math.round(((netByCurrency[t.currency] ?? 0) + t.net) * 100) / 100;
-    const o = outcome(t);
+    netByCurrency[t.currency] = (netByCurrency[t.currency] ?? 0) + t.net;
+    const o = outcome(t, opts);
     if (o === "win") wins += 1;
     else if (o === "loss") losses += 1;
     else breakevens += 1;
@@ -84,6 +86,8 @@ export async function getDailyEditorData(assetClass: AssetClass, date: string): 
       rCount += 1;
     }
   }
+  // Summed unrounded above, rounded once here.
+  for (const c of Object.keys(netByCurrency)) netByCurrency[c] = Math.round(netByCurrency[c] * 100) / 100;
   return {
     journal,
     trades,

@@ -28,12 +28,21 @@ export function findRate(rates: FxRate[], from: string, to: string, onOrBefore?:
 
 export type Converted = {
   currency: string;
-  /** Sum of the parts that could be converted; null when nothing could. */
+  /**
+   * Sum of the parts that could be converted; null when nothing could. When
+   * `missing` is not empty this is a PARTIAL sum: never show it as the total
+   * (use completeTotal()).
+   */
   total: number | null;
   parts: { currency: string; amount: number; rate: number | null; asOf: string | null; converted: number | null }[];
   missing: string[];
   method: string;
 };
+
+/** The converted total only when every currency had a rate; otherwise null (shown as "—", with the missing currencies listed). */
+export function completeTotal(c: Pick<Converted, "total" | "missing">): number | null {
+  return c.missing.length ? null : c.total;
+}
 
 export function convertTotals(amounts: { currency: string; amount: number }[], to: string, rates: FxRate[], onOrBefore?: string): Converted {
   const target = to.toUpperCase();

@@ -3,7 +3,7 @@ import { count, getTableColumns } from "drizzle-orm";
 import type { PgTable } from "drizzle-orm/pg-core";
 import { z } from "zod";
 import { db, schema } from "@/db";
-import { round } from "../calc/common";
+import { totalsByKey } from "../calc/common";
 import { JournalError, type Tx } from "./common";
 import { BACKUP_FORMAT, BACKUP_TABLE_LABELS, BACKUP_TABLES, BACKUP_VERSION, type BackupTableName } from "./export";
 
@@ -267,14 +267,13 @@ export async function previewRestore(parsed: ParsedBackup): Promise<RestorePrevi
 }
 
 function summarize(parsed: ParsedBackup, blocking: string[], plan: Plan): RestorePreview {
-  const netByCurrency: Record<string, number> = {};
   let forex = 0;
   let crypto = 0;
   for (const tr of parsed.tables.tjTrades) {
     if (tr.assetClass === "forex") forex += 1;
     else crypto += 1;
-    if (typeof tr.netPnl === "number") netByCurrency[String(tr.currency)] = round((netByCurrency[String(tr.currency)] ?? 0) + tr.netPnl, 2);
   }
+  const netByCurrency = totalsByKey(parsed.tables.tjTrades, (tr) => String(tr.currency), (tr) => (typeof tr.netPnl === "number" ? tr.netPnl : null));
   return {
     version: parsed.version,
     exportedAt: parsed.exportedAt,

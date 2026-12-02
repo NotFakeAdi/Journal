@@ -155,6 +155,17 @@ export function localInputToIso(local: string): string {
   return Number.isFinite(d.getTime()) ? d.toISOString() : "";
 }
 
+/**
+ * The commission typed on the form, from the stored total (entered commission +
+ * the fills' fees). Never below zero: rows saved before fill fees were counted
+ * hold the entered commission only.
+ */
+export function commissionWithoutFillFees(storedCommission: number, executions: { fee: number | null }[]): number {
+  const fillFees = executions.reduce((sum, e) => sum + (e.fee ?? 0), 0);
+  if (!fillFees) return storedCommission;
+  return Math.max(0, Math.round((storedCommission - fillFees) * 1e8) / 1e8);
+}
+
 /** Builds form state from a persisted trade (server/trades.ts `TradeDetail`). Kept loosely typed to avoid importing server-only schema types here. */
 export function tradeDetailToFormInitial(detail: {
   trade: Record<string, unknown>;
@@ -231,7 +242,9 @@ export function tradeDetailToFormInitial(detail: {
     riskBasis: t.riskBasis,
     manualRisk: t.riskBasis === "manual" ? n2s(t.initialRisk) : "",
     balanceAtEntry: n2s(t.balanceAtEntry),
-    commission: n2s(t.commission),
+    // The stored commission includes the fills' own fees (server/trades.ts); the
+    // form's field is the commission entered on top of them, so take them back out.
+    commission: n2s(detail.forex ? commissionWithoutFillFees(t.commission, detail.executions) : t.commission),
     otherCosts: n2s(t.otherCosts),
     pnlSource: t.pnlSource,
     manualGross: t.pnlSource === "manual" ? n2s(t.grossPnl) : t.pnlSource === "manual_net" ? n2s(t.netPnl) : "",

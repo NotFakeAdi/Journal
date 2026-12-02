@@ -63,11 +63,17 @@ function minutesOf(hhmm: string): number {
 
 /**
  * The trading day a moment belongs to, for a day that starts at `resetTime`
- * (HH:MM) in `timeZone` — e.g. a prop firm's daily-loss reset.
+ * (HH:MM) in `timeZone` — e.g. a prop firm's daily-loss reset. The day is named
+ * by the local date on which it started.
+ *
+ * Compared on the local wall clock, not by subtracting elapsed time, so the
+ * reset stays at the same local time across daylight-saving changes: before the
+ * reset belongs to the previous local date, at or after it to the current one.
  */
 export function tradingDay(date: Date, timeZone = "UTC", resetTime = "00:00"): string {
-  const shift = minutesOf(resetTime);
-  return zonedParts(new Date(date.getTime() - shift * 60_000), timeZone).dateKey;
+  const reset = minutesOf(resetTime);
+  const p = zonedParts(date, timeZone);
+  return p.hour * 60 + p.minute < reset ? addDays(p.dateKey, -1) : p.dateKey;
 }
 
 /** Calendar arithmetic on YYYY-MM-DD keys (UTC-based, so no DST surprises). */

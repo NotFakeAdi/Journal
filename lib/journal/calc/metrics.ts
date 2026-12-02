@@ -55,7 +55,8 @@ export function isEligible(t: TradeFact): t is TradeFact & { net: number } {
   return t.status === "closed" && typeof t.net === "number" && Number.isFinite(t.net);
 }
 
-export function outcome(t: TradeFact & { net: number }, opts: MetricOptions = {}): Outcome {
+/** Win/loss/breakeven for one closed trade. Only its R and net are read. Every view (calendar, reviews, analytics) uses this with the saved settings. */
+export function outcome(t: Pick<TradeFact, "r"> & { net: number }, opts: MetricOptions = {}): Outcome {
   const { breakevenR, breakevenAmount } = { ...DEFAULT_METRIC_OPTIONS, ...opts };
   if (typeof t.r === "number" && Number.isFinite(t.r)) {
     if (Math.abs(t.r) <= breakevenR) return "breakeven";
@@ -231,10 +232,11 @@ export function byCurrency(trades: TradeFact[]): Map<string, TradeFact[]> {
 export type CurvePoint = { at: string; tradeId: string; net: number; cumulative: number };
 
 export function equityCurve(trades: TradeFact[]): CurvePoint[] {
+  // The running total stays unrounded; each point is rounded on its own (no drift).
   let cumulative = 0;
   return sortByClose(trades.filter(isEligible)).map((t) => {
-    cumulative = round(cumulative + t.net, 2);
-    return { at: (t.closedAt ?? t.openedAt).toISOString(), tradeId: t.id, net: round(t.net, 2), cumulative };
+    cumulative += t.net;
+    return { at: (t.closedAt ?? t.openedAt).toISOString(), tradeId: t.id, net: round(t.net, 2), cumulative: round(cumulative, 2) };
   });
 }
 

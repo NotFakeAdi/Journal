@@ -610,12 +610,13 @@ export function reviewReport(all: ReviewTrade[], kind: ReviewKind, scope: Review
     const active = weeks.filter((w) => w.trades > 0 && (basis.by === "r" || w.net.some((n) => n.currency === basis.currency)));
     const bestWeek = active.length ? active.slice().sort((a, b) => weekScore(b) - weekScore(a) || a.index - b.index)[0] : null;
     const worstWeek = active.length > 1 ? active.slice().sort((a, b) => weekScore(a) - weekScore(b) || a.index - b.index)[0] : null;
+    // Cumulative R from the trades' own R (summed unrounded), not from the rounded week totals.
     let cumulative = 0;
     const trend = weeks
       .filter((w) => w.status !== "future")
       .map((w) => {
-        cumulative = r2(cumulative + (w.r ?? 0));
-        return { label: w.label, r: w.r, cumulativeR: cumulative };
+        for (const t of list) if (t.tradeDate >= w.from && t.tradeDate <= w.to && typeof t.r === "number" && Number.isFinite(t.r)) cumulative += t.r;
+        return { label: w.label, r: w.r, cumulativeR: r2(cumulative) };
       });
     const mistakeFrequency = mistakes.map(({ key, count }) => ({
       key,

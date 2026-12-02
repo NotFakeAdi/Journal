@@ -220,12 +220,16 @@ function SummaryPanel({ summary }: { summary: EconomicsSummary }) {
       {summary.combined ? (
         <div className="border-t border-rule-soft px-4 py-3 text-sm">
           <p className="text-ink">
-            Combined net cash flow: <span className="font-mono tabular">{summary.combined.total === null ? "—" : summary.combined.total.toFixed(2)} {summary.combined.currency}</span>
+            Combined net cash flow:{" "}
+            <span className="font-mono tabular">
+              {summary.combined.total === null || summary.combined.missing.length ? "—" : summary.combined.total.toFixed(2)} {summary.combined.currency}
+            </span>
           </p>
           <p className="mt-1 text-[0.8125rem] text-muted">{summary.combined.method}</p>
           {summary.combined.missing.length ? (
             <p className="mt-1 text-[0.8125rem] text-danger">
-              No manual exchange rate for {summary.combined.missing.join(", ")} — left out of the combined total. Add a rate on the Journal settings page.
+              Not converted: {summary.combined.missing.join(", ")} (no manual exchange rate), so there is no combined total; each currency is listed above on its own. Add a rate on the
+              Journal settings page.
             </p>
           ) : null}
         </div>
