@@ -1,5 +1,16 @@
 # Accessibility findings outside Agent F's files
 
+> **Status (2026-12-03, lead):**
+> - **Fixed:**
+>   - §2 focus rings: daily-editor and review-workspace fixed; `code-form.tsx` already shows focus with a brightening underline, so it was left as designed.
+>   - §3 motion modal and drawer: a shared `useDialogFocus` gives a Tab trap, initial focus, focus return and Esc.
+>   - §5 tables: `scope` added to every `<th>` (17 files).
+>   - §6: `EquityCurve` got a table alternative.
+>   - TabBar arrow keys.
+> - **Open:** most tables still have no `<caption>`; their section headings label them visually, but not programmatically.
+> - **Not verified:** no screen-reader run was done.
+
+
 Agent F owns `components/ui/**` (except `focus-mode.tsx` and `field-issues.tsx`),
 `components/shell/**`, `components/command/**` and `app/globals.css`, and fixed
 what it found there directly (see its final report). Everything below is in

@@ -1,69 +1,127 @@
-# Journal — delivery report (2026-12-02)
+# Journal — delivery report, refinement cycle 2 (2026-12-03)
 
-## Repository
-- **Location:** `E:\Journal`. It is a fresh git repository on `main` with 5 local commits. It has no remote, and nothing has been pushed or deployed.
-- **Independence:** BreezeSK's history, remotes, secrets, database and storage were not copied. BreezeSK was only read, never modified.
-- **Stack:** Next.js 16 (App Router, `cacheComponents`), React 19, TypeScript, Tailwind CSS v4, PostgreSQL with Drizzle, zod, Vitest. It has its own schema, migrations (`0000_init`, `0001_seed_eurusd`), environment files, private storage, docs and tests.
+**Baseline:** `6816197`. **This cycle:** `17b1ec4` (the refinement) and `ddf9277` (fixes from browser testing), plus a docs commit. Everything is committed locally on `main`, 3 commits ahead of `origin/main`. **Nothing has been pushed or deployed:** a push to `main` auto-deploys to Vercel, so it waits for the owner's approval. The production site and database are untouched in this cycle. Migration `0004` will apply on the next deploy.
 
-## Extraction
-- **Reused from BreezeSK:**
-  - Calculation engines: forex, crypto, fills, metrics, rules, economics, time, fx, reports.
-  - Server reads and mutations.
-  - The trade form, the account, prop-firm, phase, rule, transaction, import, instrument and strategy screens.
-  - The UI kit, the scrypt password hashing, the session and rate-limit code, the media pipeline (sharp re-encoding) and the tests.
-- **Rebuilt or new:**
-  - Owner access-code entrance (no users table), code-protected guest sharing, private media streaming.
-  - Graphite design tokens, app shell, motion primitives, command palette, search, shortcuts, focus mode.
-  - Weekly and monthly reviews (saving, editing, provisional vs complete, timeline, print view).
-  - Unified analytics, dashboard, calendar, trade comparison, backup restore.
-- **Excluded:** blog, articles, CMS, homepage and editorial layouts, SEO and share cards, the public `/journal` site, Vercel Blob, TipTap, Spotify/Discord. Five heavy dependencies were dropped.
-- **Product change requested by the owner:** Forex covers any configured pair, not EURUSD only. The engine computes P&L in the quote currency. If the account is in the quote currency, nothing is converted. If it is in the base currency, P&L is divided by the trade's own price. Any other account currency needs a rate entered on the trade.
+## A. Issues addressed
 
-## Features
-| Area | Status |
+| Previous finding | Resolution |
 | --- | --- |
-| Trades (Forex any pair, Crypto spot/CFD/perp/futures, linear and inverse, partial fills, server recomputation) | Done |
-| Screenshots (multiple per trade, kinds, upload, reorder, full-screen viewer with keyboard and swipe) | Done (automated tests only) |
-| Accounts, prop firms, phases (history never overwritten), rule snapshots, balance snapshots, transactions, economics, rule checks marked as estimates | Done |
-| Daily journal (Forex and Crypto separate, before/after sections, autosave, the day's trades) | Done |
-| Weekly and monthly reviews (9 and 5 reflection sections, computed report, provisional vs complete, timeline, print-to-PDF) | Done |
-| Analytics (all filters, 30/90/180/365/all/custom, last 100 trades, equity curve, R distribution, streaks, sessions, setups) | Done |
-| Calendar, dashboard, trade comparison, global search, Ctrl+K palette, shortcuts | Done |
-| CSV import (presets, mapping, preview, duplicates, history, rollback), exports, JSON backup and restore | Done |
-| Owner access code (server-side scrypt, HTTP-only sliding sessions, rate limit, change or rotate, sign out everywhere) | Done, used in the browser |
-| Guest shares (trade, weekly review, monthly review, report; separate code; expiry; revoke; read-only and scoped to one item) | Done (automated tests only) |
-| Graphite palette, motion primitives, reduced motion | Done |
+| Sharing only had "notes" and "screenshots" switches | Per-category permissions for trades (including each screenshot kind), reviews and reports. Presets only tick boxes. The owner preview uses the same server projection. The server builds the guest response field by field. Older shares behave as before. |
+| Trusted-device token was the same on every device and couldn't be revoked | A random 256-bit token per device, stored only as SHA-256 in `trusted_devices`. Devices have labels, a last-used time and a 90-day sliding expiry. You can revoke one or all. Sign out everywhere and a code change revoke every device. The device cookie alone grants nothing (tested). |
+| Animation library not wired into real workflows | Segmented controls (calendar, daily, reviews, analytics), collapsible analytics sections, count-ups on analytics stats, progress rings on rule progress, upload progress (WaveBars/ProgressRing), lightbox screenshots, calendar month and day transitions, and dialog focus traps. |
+| Three separate focus-mode implementations | One provider, `<FocusModeStatus>` portal, pure reducer; used by daily, weekly and monthly. |
+| No CI | `.github/workflows/ci.yml`: Node 24, `npm ci`, lint, typecheck, tests against Postgres 17, migration of a throwaway database, build. No deploy, no secrets. |
+| Trade delete was permanent | Soft delete, a 15 s Undo bar, a Recently deleted page (Restore / Delete permanently). Every reader excludes deleted trades, and the import preview flags rows that match a deleted trade. |
+| Restore refused a non-empty journal; media not in backups | Backup format 4 with a media manifest (sha256) and a separate media archive. Restore shows a preview (new, duplicate, conflict) and offers Add, Resolve or Replace (REPLACE plus a fresh backup), with full rollback. Formats 1–3 still restore. |
+| Accessibility not audited | Focus rings restored on all inputs, two contrast failures fixed using existing tokens, skip link, dialog labelling, header scope on every table (17 files), chart table alternatives, TabBar arrow keys. |
+| Stale docs | README, ARCHITECTURE, ACCESS-AND-SHARING, BACKUP (new), TESTING (new), A11Y-FINDINGS, this report. |
 
-## Quality checks
-- **Results:** `tsc` 0 errors; `eslint` 0 problems; Vitest 21 files and **246 tests passed**, including integration tests against real Postgres; `next build` succeeds (55 pages).
-- **Calculation review:** found 11 defects, all fixed with regression tests:
-  - partial exits booked as full exits;
-  - fill fees left out of net P&L;
-  - two trades closing at the same moment hiding a drawdown breach;
-  - the server ignoring calculation errors;
-  - daily loss using only the day's final net;
-  - the calendar ignoring the breakeven settings;
-  - a partial converted total shown as complete;
-  - the trading-day reset shifting at daylight-saving changes;
-  - rounding drift in totals;
-  - fees silently becoming zero when they can't be converted;
-  - weekly and monthly R summing daily averages.
-- **Security review:**
-  - Fixed: one medium issue (open redirect through `?next=`) and three low ones (an unguarded settings read on `/daily`, spoofable IP headers, a logout log entry written without a session).
-  - Checked clean: page, action and route authorisation, sessions, share scoping and projections, media, caching, secrets.
-- **Data-integrity review:** no defects found.
-- **Browser checks:** all 33 owner pages render without errors. Entering the code and signing in works. The desktop layout and a phone-width page were checked.
+Bugs found and fixed this cycle:
+- `reviewReport`/`outcome` counted breakevens as wins when breakeven options were passed as `undefined`. A regression test caught it, and `metricOptions()` is the fix.
+- A shared equity curve leaked money when P&L wasn't granted. It is now cumulative R.
+- **Found in browser testing:**
+  - Focus mode looped endlessly ("Maximum update depth exceeded").
+  - The trade-form delete bypassed Undo.
+  - The Opened "Now" button was clipped.
+  - Share-preview figures were cut off.
+  - Pre-typing guidance showed in red.
 
-## Not done, partial or not verified
-- **Not used in a browser yet:** guest share entry and view, screenshot upload and viewing, CSV import, and backup restore. All have automated tests.
-- **Focus mode:** the daily journal and reviews use their own local focus toggles, not the shared one.
-- **Animations:** the motion primitives are built, but only some pages use them so far.
-- **Undo:** trades have no undo after delete, because there is no soft-delete column. Deletes ask for confirmation.
-- **PDF export:** reviews use the browser's print-to-PDF on a print-styled page. No PDF file is generated on the server.
-- **Remaining low-risk security items:** the trusted-device cookie has the same value on every device, and "sign out everywhere" doesn't retire it (a code change does). The CSP allows inline scripts, which Next.js needs.
-- **Accessibility:** contrast and screen-reader behaviour have not been formally audited.
-- **Time zone:** the journal's time zone defaults to UTC. Change it under Settings.
-- **Deployment:** steps are in the README. Nothing is deployed, and production database and storage credentials are not configured.
+## B. Features preserved
 
-## Deployment needs
-`DATABASE_URL` (pooled Postgres), `AUTH_SECRET`, `NEXT_PUBLIC_SITE_URL`, `STORAGE_DRIVER=s3` plus the `S3_*` variables (a private bucket with CORS allowing PUT), and optionally `OWNER_ACCESS_CODE_HASH`. `vercel-build` runs migrations, then the build. See the README.
+All existing behaviour is retained, as the full suite confirms (no test was deleted or loosened):
+- general Forex (any configured pair, JPY pip sizes);
+- Crypto spot, CFD, perpetual and futures, linear and inverse;
+- partial fills;
+- position sizing by value, units and risk;
+- live validation with suggested fixes;
+- multi-value trade context;
+- media in Postgres;
+- daily journals, weekly and monthly reviews, analytics;
+- CSV import and export;
+- legacy backup restore.
+
+## C. Security
+
+- **Guest permissions:** 35 new sharing tests.
+  - Every category is checked to be absent from the projection JSON and from the rendered guest HTML when not granted.
+  - Screenshot kinds that aren't granted return 404 from the real guest media route.
+  - Guessed IDs, revoked shares and expired shares are refused, including while a guest session is open.
+  - Private notes never appear across 256 permission combinations.
+  - A report without P&L has no money figures.
+- **Devices:** 10 new tests:
+  - entry issues a device and stores only its hash;
+  - unknown, invalid, expired and revoked devices are untrusted;
+  - revoke one; revoke all;
+  - sign-out-everywhere revokes devices and sessions;
+  - a code change revokes devices;
+  - two devices get different tokens;
+  - the device cookie alone fails `requireOwner` and `proxy()`.
+- **Browser-checked on localhost:**
+  - With only a guest's share cookie, owner pages (trade, trade list, backup download, shares) redirect to `/enter`.
+  - A guessed share URL shows "not available".
+  - A revoked share stops working on an already-open guest page.
+- **Not done:** no external penetration test; claims rest on tests plus source review.
+
+## D. Design
+
+The Graphite palette is unchanged. The only hues are the validation state colours (error, warning, ok), which the owner asked for earlier and which are used for form feedback only, never P&L. Motion uses transform and opacity, respects `prefers-reduced-motion`, and adds no new dependency. Integration points are listed in docs/ARCHITECTURE.md.
+
+## E. Quality assurance (actual results, Node v24.19.0)
+
+| Check | Result |
+| --- | --- |
+| `npx tsc --noEmit` (after `next typegen`) | 0 errors |
+| `npx eslint .` | 0 problems |
+| `npx vitest run` with the local test DB | 41 files; **689 tests discovered, 689 executed, 689 passed, 0 skipped, 0 failed** |
+| `npx vitest run` without a DB | 27 files ran, 14 skipped; 549 passed, 140 skipped, 0 failed |
+| Hand-calculated regression suites (Forex majors, minors, exotics, JPY; crypto spot, linear, inverse; sizing; metrics) | 62 tests, all pass, inside the counts above |
+| Migration drift (`drizzle-kit generate`) | "No schema changes" |
+| `next build` | Succeeds, 57 pages |
+| CI workflow | YAML parses; **not yet run on GitHub** (needs a push); actionlint unavailable |
+
+**Browser QA on localhost:**
+
+Verified:
+- a Forex EURUSD trade sized from a $50 risk (0.16 lots, $48 at stop, +$96, +1.92R, all checked by hand);
+- the trade page and "Sized from 50.00 USD risk";
+- creating a share with the *Performance only* preset and its preview;
+- the guest entrance and code, the guest view showing only the granted categories, and revoking it;
+- delete, the Undo bar, and Undo restoring the trade;
+- daily journal autosave, focus mode (save status in the bar, survives refresh, Esc exits);
+- a weekly review: provisional status, figures, the completion lock, prev/next navigation;
+- the Settings → Access device list;
+- the skip link and Esc closing dialogs.
+
+Covered by automated tests only, not by browser testing this cycle:
+- crypto trade entry and partial fills;
+- editing a trade;
+- the monthly review;
+- screenshot upload, replace and delete, and guest media;
+- backup export and restore, including rollback;
+- share expiry;
+- mobile layout;
+- reduced motion;
+- full keyboard-only use.
+
+Contrast was computed from the token values, not measured on screen. No screen-reader testing.
+
+## F. Documentation
+
+- **Updated:** README.md, docs/ARCHITECTURE.md, docs/ACCESS-AND-SHARING.md, docs/A11Y-FINDINGS.md, docs/DELIVERY-REPORT.md, docs/REFINEMENT-PLAN.md.
+- **New:** docs/BACKUP.md, docs/TESTING.md.
+
+## G. Remaining work
+
+- **Completed:** sections A–F above.
+- **Partially completed:**
+  - Accessibility: most tables have no `<caption>`, and no screen-reader pass was done.
+  - Motion: integrated in the main workflows, but not every list or card.
+  - Undo: covers trades only; other deletes still confirm and are permanent.
+- **Not implemented:**
+  - automatic purge of old soft-deleted trades (it's a manual action);
+  - server-generated PDF (print-to-PDF only).
+- **Blocked:** none.
+
+## H. Deployment readiness
+
+Ready to push, pending the owner's approval. On push, Vercel runs `vercel-build`, which applies migration `0004`, then builds. CI runs on GitHub for the first time. After the first sign-in, every browser must enter the code once, because old device cookies are no longer valid. No new environment variables are needed. `TRUST_PROXY_HEADERS` stays unnecessary on Vercel.

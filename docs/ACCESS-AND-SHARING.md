@@ -76,7 +76,8 @@ Create shares from **Settings → Shares**, or with the `ShareButton` (`componen
 - a title, which the guest sees on the entrance;
 - its own access code, either typed by the owner (at least 8 characters) or generated (10 characters, with no 0/O/1/I/L);
 - an expiry: never, 1, 7 or 30 days, or the end of a chosen day (UTC);
-- for a trade only, "include notes" and "include screenshots".
+- **permissions**: one checkbox per category (below), with three presets that only tick boxes: *Performance only* (the default), *Full breakdown* and *Custom*. Stored in `shares.permissions`.
+- a **preview** of exactly what the guest will receive, built by the same server projection with the chosen permissions, before the link is created. Permissions can be edited later from the share list.
 
 The link is `/s/<publicId>`, where `publicId` is 16 random bytes in base64url. Only the scrypt hash of the code is stored. The code is shown once, with separate Copy buttons for the link and the code, and cannot be shown again. Send the link and the code through different channels.
 
@@ -93,13 +94,15 @@ The owner and guest sessions are separate. The owner cookie grants nothing under
 
 ### What guests can and cannot see
 
-Guest data comes only from `lib/share/projections.ts`. Each projection selects an explicit list of columns, so a column added to a table later is not shared by accident.
+Guest data comes only from `lib/share/projections.ts`, built field by field from the share's permissions (`lib/share/permissions.ts`). A category that isn't granted leaves its keys out of the guest response altogether, including the props sent to client components. The owner preview uses the same function. Every guest request re-checks that the share exists, isn't revoked or expired, has a valid session for this share, matches the requested resource, and grants the requested category. Guest media is served only for screenshot kinds that are granted.
 
-| Resource | Guests see | Guests never see |
+| Resource | Categories (each one on or off) | Never shared |
 | --- | --- | --- |
-| Trade | Instrument, direction, dates, execution (entry, exit, stop, target, quantity, risk), P&L in the trade's currency, R, costs, pips or leverage, strategy and setup names, session and timeframe, psychology (execution and discipline ratings, plan and rules followed, emotions). With notes: thesis, entry and exit reasoning, notes, lesson, mistakes. With screenshots: that trade's own screenshots, through `/s/<publicId>/media/<id>`. The account is shown only as a neutral label such as "Evaluation account". | Private notes, the account nickname, firm or phase, the account number (`externalRef`), account notes, balances, equity, account size, balance at entry, transactions, receipts, other trades, the trade's id or slug, and any other media. |
-| Weekly or monthly review | The same report the owner sees (`getReviewReport`), with the same provisional or ended status, recomputed from trades on every view, plus the written reflection under its section labels. | Ids and slugs of the best and worst trades, and links into the owner app (it renders in print mode). |
-| Report | Summary figures for the scope and date range. Money is shown per currency, never converted or added together. Profit factor shows "—" when there are no losses, and drawdown is labelled "Closed-trade drawdown". Also one equity curve per currency, numbered in trade order. | Trade ids, account groupings, and anything outside the range or scope. |
+| Trade | Execution details (instrument, direction, status, dates, session, a neutral account label) · Prices (entry, exit, stop, target) · Position size · Risk and R · P&L · Strategy and setup (strategies, setups, entry models, timeframes, confluences, market bias) · Thesis · Entry reasoning · Exit reasoning · Psychology (emotions) · Discipline rating · Execution rating · Mistake tags · Notes and lesson · Screenshots by kind: before, entry, exit, post, other | Private notes (under every combination: tested over 256 combinations), account nickname, firm, phase, account number, balances, transactions, receipts, other trades, trade ids and slugs, other media, and deleted trades. |
+| Weekly or monthly review | Performance statistics · P&L and R · Strategy observations · Psychological observations · Mistakes · Written reflection · Lessons · Next-period goals · General notes. Every reflection section and every computed report block maps to exactly one category. | Ids and slugs of the best and worst trades, and links into the owner app. |
+| Report | Statistics · P&L and R · Equity curve. Without P&L, the equity curve is cumulative **R**, never money. | Trade ids, account groupings, and anything outside the range or scope. |
+
+**Legacy shares** (created before permissions existed, `permissions = {}`) keep their old behaviour: their categories come from `includeNotes` and `includeMedia`.
 
 Guest pages have no app shell and no links into the owner app. All pages carry `noindex` and `Referrer-Policy: no-referrer`.
 

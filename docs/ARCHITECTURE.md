@@ -49,3 +49,20 @@ Next.js 16 App Router (`cacheComponents: true`), React 19, TypeScript, Tailwind 
 | `lib/auth/*` (users, email/password) | `lib/auth/*` (owner access code, owner_sessions) |
 | `requireAdmin` / `requireAdminPage` | `requireOwner` / `requireOwnerPage` |
 | `drizzle/0002_trading_journal.sql` | `drizzle/0000_init.sql` (fresh) + `0001_seed_eurusd.sql` |
+
+## Added in refinement cycle 2 (2026-12-03)
+
+| Area | Where |
+| --- | --- |
+| Guest permissions (categories, presets, legacy mapping) | `lib/share/permissions.ts`; projections in `lib/share/projections.ts`; picker and preview in `components/share/permissions-picker.tsx`, `share-preview.tsx` |
+| Trusted devices: a random token per device, stored as a SHA-256 hash; list, revoke, revoke all | `lib/auth/device.ts`, `lib/auth/access-code.ts` (`enterOwner`), table `trusted_devices` |
+| Trade soft delete, Undo, Recently deleted | `tj_trades.deleted_at`; every reader filters on `deleted_at IS NULL` (facts, trades, search, export, positions, tags, trade-options, reviews, share projections); `components/app/trades/undo-delete.tsx`, `/trades/deleted` |
+| Backup format 4, media manifest, media archive, restore into a non-empty journal | `lib/journal/server/export.ts`, `restore.ts`, `/export/media-archive`, `components/app/export/restore-panel.tsx`, docs/BACKUP.md |
+| One focus mode | `components/ui/focus-mode.tsx` (provider + `<FocusModeStatus>` portal) and `focus-mode-state.ts` (pure reducer) |
+| Motion in workflows | `Segmented` (calendar, daily, reviews, analytics filters), `Collapsible` (analytics), `CountUp` (analytics stats), `ProgressRing` (rule progress), `WaveBars` (uploads), Lightbox (screenshots), `useDialogFocus` (modal and drawer) |
+| Size from risk | `lib/journal/calc/sizing.ts` (`riskToQuantity`); `sizeInput.unit = "risk"` |
+| CI and regression suites | `.github/workflows/ci.yml`; `tests/regression-*.test.ts`; docs/TESTING.md |
+| Maintenance | `scripts/fix-coin-contract-size.ts` (dry run by default) |
+
+Migrations now run up to `0004_devices_softdelete_permissions`.
+
