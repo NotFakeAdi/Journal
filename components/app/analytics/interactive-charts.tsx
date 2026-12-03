@@ -1,7 +1,7 @@
 "use client";
 
 import { useId, useRef, useState } from "react";
-import { formatNumber } from "@/components/ui/format";
+import { formatMoney } from "@/components/ui/format";
 import { useReducedMotion } from "@/components/motion/reduced-motion";
 
 /**
@@ -72,7 +72,7 @@ export function InteractiveEquityCurve({
         onTouchEnd={() => setHover(null)}
       >
         <desc id={descId}>
-          {label}, {currency}: {n} closed trades from {formatNumber(points[0].cumulative)} to {formatNumber(last.cumulative)}.
+          {label}, {currency}: {n} closed trades from {formatMoney(points[0].cumulative)} to {formatMoney(last.cumulative)}.
         </desc>
         <line x1={0} x2={width} y1={zeroY} y2={zeroY} className="stroke-graphite-200" strokeWidth={1} vectorEffect="non-scaling-stroke" />
         <path d={area} className={up ? "fill-success" : "fill-danger"} fillOpacity={0.07} />
@@ -105,12 +105,12 @@ export function InteractiveEquityCurve({
       <style>{"@keyframes journal-draw { to { stroke-dashoffset: 0; } }"}</style>
       {active ? (
         <p className="meta mt-2 text-ink" aria-live="polite">
-          {active.at.slice(0, 10)} · cumulative {formatNumber(active.cumulative)} {currency} · that trade {active.net >= 0 ? "+" : ""}
-          {formatNumber(active.net)} {currency}
+          {active.at.slice(0, 10)} · cumulative {formatMoney(active.cumulative)} {currency} · that trade {active.net >= 0 ? "+" : ""}
+          {formatMoney(active.net)} {currency}
         </p>
       ) : (
         <p className="meta mt-2 text-muted">
-          {formatNumber(last.cumulative)} {currency} cumulative over {n} closed trade{n === 1 ? "" : "s"}. Hover or touch the line for any point.
+          {formatMoney(last.cumulative)} {currency} cumulative over {n} closed trade{n === 1 ? "" : "s"}. Hover or touch the line for any point.
         </p>
       )}
       <table className="sr-only">

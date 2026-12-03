@@ -14,6 +14,13 @@ export function formatNumber(n: number): string {
   return integer.format(n);
 }
 
+const money2 = new Intl.NumberFormat("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+
+/** Money with cents, fixed locale: 1,284.50. Use for P&L, risk and values (formatNumber rounds to whole units). */
+export function formatMoney(n: number): string {
+  return money2.format(n);
+}
+
 /** 1,284 below 10,000; 12.9K / 4.2M above. */
 export function compactNumber(n: number): string {
   return Math.abs(n) < 10_000 ? integer.format(n) : compactFmt.format(n);

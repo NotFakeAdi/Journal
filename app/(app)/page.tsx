@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { Suspense } from "react";
-import { formatNumber } from "@/components/ui/format";
+import { formatMoney } from "@/components/ui/format";
 import { Section } from "@/components/ui/section";
 import { Bone, PanelSkeleton, StatStripSkeleton } from "@/components/ui/skeletons";
 import { Stat, StatStrip } from "@/components/ui/stat";
@@ -11,6 +11,9 @@ import { EquityCurveChart } from "@/components/app/analytics/charts";
 import { ASSET_CLASS_LABELS } from "@/lib/journal/constants";
 import { loadDivisionDashboard, loadJournalOverview, type DivisionDashboard } from "@/lib/journal/server/analytics";
 import { getAccountDetail, listAccountsWithStats } from "@/lib/journal/server/accounts";
+import { loadOpenPositions, type OpenPosition } from "@/lib/journal/server/positions";
+import { loadJournalSettings } from "@/lib/journal/server/common";
+import { zonedParts } from "@/lib/journal/calc/time";
 import { requireOwnerPage } from "@/lib/auth/dal";
 
 export const metadata: Metadata = { title: "Trading journal" };
@@ -41,13 +44,17 @@ function OverviewSkeleton() {
 
 async function Content() {
   await requireOwnerPage();
-  const today = new Date().toISOString().slice(0, 10);
-  const [overview, forexDash, cryptoDash, activeAccounts] = await Promise.all([
+  const [overview, forexDash, cryptoDash, activeAccounts, openPositions, settings] = await Promise.all([
     loadJournalOverview(),
     loadDivisionDashboard("forex"),
     loadDivisionDashboard("crypto"),
     listAccountsWithStats({ status: "active" }),
+    loadOpenPositions(),
+    loadJournalSettings(),
   ]);
+  // "Today" in the journal's own time zone (Settings), not UTC.
+  const today = zonedParts(new Date(), settings.timeZone).dateKey;
+  const openCount = (asset: "forex" | "crypto") => openPositions.filter((p) => p.assetClass === asset).length;
 
   if (overview.isEmpty) {
     return (
@@ -93,15 +100,21 @@ async function Content() {
         </Link>
       </div>
 
+      {openPositions.length ? (
+        <Section title={`Open positions (${openPositions.length})`} description="Running trades. They count toward P&L, win rate and R once they're closed.">
+          <OpenPositionsTable positions={openPositions} />
+        </Section>
+      ) : null}
+
       <div className="grid gap-8 lg:grid-cols-2">
-        <DivisionCard label={ASSET_CLASS_LABELS.forex} href="/forex" summary={overview.forex.summary} trades={overview.forex.trades} />
-        <DivisionCard label={ASSET_CLASS_LABELS.crypto} href="/crypto" summary={overview.crypto.summary} trades={overview.crypto.trades} />
+        <DivisionCard label={ASSET_CLASS_LABELS.forex} href="/forex" summary={overview.forex.summary} trades={overview.forex.trades} open={openCount("forex")} />
+        <DivisionCard label={ASSET_CLASS_LABELS.crypto} href="/crypto" summary={overview.crypto.summary} trades={overview.crypto.trades} open={openCount("crypto")} />
       </div>
 
       <Section title="Today &amp; this week, at a glance">
         <div className="grid gap-6 sm:grid-cols-2">
-          <GlanceCard label={ASSET_CLASS_LABELS.forex} dashboard={forexDash} />
-          <GlanceCard label={ASSET_CLASS_LABELS.crypto} dashboard={cryptoDash} />
+          <GlanceCard label={ASSET_CLASS_LABELS.forex} dashboard={forexDash} open={openCount("forex")} />
+          <GlanceCard label={ASSET_CLASS_LABELS.crypto} dashboard={cryptoDash} open={openCount("crypto")} />
         </div>
       </Section>
 
@@ -169,7 +182,7 @@ async function Content() {
         <div className="mt-4 space-y-2">
           {overview.combined.netByCurrency.map((c) => (
             <p key={c.currency} className="text-sm">
-              <span className="font-mono tabular">{formatNumber(c.amount)}</span> <span className="meta">{c.currency}</span>
+              <span className="font-mono tabular">{formatMoney(c.amount)}</span> <span className="meta">{c.currency}</span>
             </p>
           ))}
           {overview.combined.converted ? <p className="text-[0.8125rem] text-muted">{overview.combined.converted.method}</p> : null}
@@ -205,16 +218,16 @@ async function Content() {
                   <dl className="mt-2 grid grid-cols-3 gap-2 text-sm">
                     <div>
                       <dt className="meta">Costs</dt>
-                      <dd className="font-mono tabular">{formatNumber(e.costs)}</dd>
+                      <dd className="font-mono tabular">{formatMoney(e.costs)}</dd>
                     </div>
                     <div>
                       <dt className="meta">Cash in</dt>
-                      <dd className="font-mono tabular">{formatNumber(e.cashIn)}</dd>
+                      <dd className="font-mono tabular">{formatMoney(e.cashIn)}</dd>
                     </div>
                     <div>
                       <dt className="meta">Net / ROI</dt>
                       <dd className={`font-mono tabular ${e.netCashFlow >= 0 ? "text-success" : "text-danger"}`}>
-                        {formatNumber(e.netCashFlow)} {e.roi !== null ? `(${e.roi}%)` : ""}
+                        {formatMoney(e.netCashFlow)} {e.roi !== null ? `(${e.roi}%)` : ""}
                       </dd>
                     </div>
                   </dl>
@@ -240,7 +253,7 @@ async function Content() {
                   <span className="meta">{t.tradeDate}</span>
                 </div>
                 <span className={`font-mono tabular ${t.net === null ? "text-muted" : t.net >= 0 ? "text-success" : "text-danger"}`}>
-                  {t.net === null ? "open" : `${formatNumber(t.net)} ${t.currency}`}
+                  {t.net === null ? "open" : `${formatMoney(t.net)} ${t.currency}`}
                 </span>
               </li>
             ))}
@@ -259,30 +272,33 @@ function last90Days<T extends { at: string }>(points: T[]): T[] {
   return kept.length ? kept : points.slice(-1);
 }
 
-function GlanceCard({ label, dashboard }: { label: string; dashboard: DivisionDashboard }) {
+function GlanceCard({ label, dashboard, open }: { label: string; dashboard: DivisionDashboard; open: number }) {
   return (
     <div className="border border-rule-soft p-4">
-      <p className="label mb-3 text-muted">{label}</p>
+      <div className="mb-3 flex items-baseline justify-between gap-3">
+        <p className="label text-muted">{label}</p>
+        {open ? <p className="meta text-ink">{open} open now</p> : null}
+      </div>
       <div className="grid grid-cols-2 gap-4 text-sm">
         <div>
           <p className="meta">Today</p>
           <p className="mt-1 font-mono tabular text-ink">
-            {dashboard.todayR.trades} trade{dashboard.todayR.trades === 1 ? "" : "s"} · {dashboard.todayR.total ?? "—"}R
+            {dashboard.todayR.trades} closed · {dashboard.todayR.total ?? "—"}R
           </p>
           {dashboard.today.map((t) => (
             <p key={t.currency} className={`font-mono tabular ${t.summary.net >= 0 ? "text-success" : "text-danger"}`}>
-              {formatNumber(t.summary.net)} {t.currency} · {t.summary.winRate ?? "—"}% win
+              {formatMoney(t.summary.net)} {t.currency} · {t.summary.winRate ?? "—"}% win
             </p>
           ))}
         </div>
         <div>
           <p className="meta">This week</p>
           <p className="mt-1 font-mono tabular text-ink">
-            {dashboard.thisWeekR.trades} trade{dashboard.thisWeekR.trades === 1 ? "" : "s"} · {dashboard.thisWeekR.total ?? "—"}R
+            {dashboard.thisWeekR.trades} closed · {dashboard.thisWeekR.total ?? "—"}R
           </p>
           {dashboard.thisWeek.map((t) => (
             <p key={t.currency} className={`font-mono tabular ${t.summary.net >= 0 ? "text-success" : "text-danger"}`}>
-              {formatNumber(t.summary.net)} {t.currency} · {t.summary.winRate ?? "—"}% win
+              {formatMoney(t.summary.net)} {t.currency} · {t.summary.winRate ?? "—"}% win
             </p>
           ))}
         </div>
@@ -291,10 +307,29 @@ function GlanceCard({ label, dashboard }: { label: string; dashboard: DivisionDa
   );
 }
 
-function DivisionCard({ label, href, summary, trades }: { label: string; href: string; summary: { currency: string; value: { net: number; winRate: number | null } }[]; trades: number }) {
+function DivisionCard({
+  label,
+  href,
+  summary,
+  trades,
+  open,
+}: {
+  label: string;
+  href: string;
+  summary: { currency: string; value: { net: number; winRate: number | null } }[];
+  trades: number;
+  open: number;
+}) {
   return (
     <Panel title={label} actions={<Link href={href} className="hover:underline hover:underline-offset-4">Open →</Link>}>
-      {trades === 0 ? (
+      {trades === 0 && open > 0 ? (
+        <div className="space-y-1 text-sm">
+          <p className="text-ink">
+            {open} open trade{open === 1 ? "" : "s"} running
+          </p>
+          <p className="text-muted">No closed trades yet. P&amp;L and win rate start once a trade closes.</p>
+        </div>
+      ) : trades === 0 ? (
         <EmptyState title="No trades yet" action={<Link href={`${href}/trades/new`} className="border border-ink px-3 py-1.5 text-sm hover:bg-paper-2">Add a trade</Link>} />
       ) : (
         <dl className="space-y-3">
@@ -302,7 +337,7 @@ function DivisionCard({ label, href, summary, trades }: { label: string; href: s
             <div key={s.currency} className="flex items-center justify-between text-sm">
               <span className="meta">{s.currency}</span>
               <span className={`font-mono tabular ${s.value.net >= 0 ? "text-success" : "text-danger"}`}>
-                {formatNumber(s.value.net)} {s.currency} · {s.value.winRate ?? "—"}% win
+                {formatMoney(s.value.net)} {s.currency} · {s.value.winRate ?? "—"}% win
               </span>
             </div>
           ))}
@@ -311,3 +346,65 @@ function DivisionCard({ label, href, summary, trades }: { label: string; href: s
     </Panel>
   );
 }
+
+function trimNum(n: number, max = 8): string {
+  return Number(n.toFixed(max)).toString();
+}
+
+function OpenPositionsTable({ positions }: { positions: OpenPosition[] }) {
+  return (
+    <div className="overflow-x-auto">
+      <table className="w-full min-w-[44rem] border-collapse text-sm">
+        <thead>
+          <tr className="border-b border-rule text-left">
+            <th className="label py-2 pr-3 font-normal text-muted">Instrument</th>
+            <th className="label py-2 pr-3 font-normal text-muted">Side</th>
+            <th className="label py-2 pr-3 text-right font-normal text-muted">Size</th>
+            <th className="label py-2 pr-3 text-right font-normal text-muted">Value</th>
+            <th className="label py-2 pr-3 text-right font-normal text-muted">Entry</th>
+            <th className="label py-2 pr-3 text-right font-normal text-muted">Stop / target</th>
+            <th className="label py-2 pr-3 text-right font-normal text-muted">Risk</th>
+            <th className="label py-2 font-normal text-muted">Account</th>
+          </tr>
+        </thead>
+        <tbody>
+          {positions.map((p) => {
+            const coins = p.assetClass === "crypto" && p.quantityUnit === "coins" && p.contractSize !== null && p.contractSize !== 1;
+            const size =
+              p.assetClass === "forex"
+                ? `${trimNum(p.quantity)} lot${p.quantity === 1 ? "" : "s"}`
+                : p.quantityUnit === "coins"
+                  ? `${trimNum(coins ? p.quantity * (p.contractSize ?? 1) : p.quantity)} ${p.baseAsset}`
+                  : `${trimNum(p.quantity)} ${p.quantityUnit}`;
+            return (
+              <tr key={p.id} className="border-b border-rule-soft">
+                <td className="py-2 pr-3">
+                  <Link href={`/${p.assetClass}/trades/${p.id}`} className="font-medium text-ink hover:underline hover:underline-offset-4">
+                    {p.symbol}
+                  </Link>
+                  <span className="meta ml-2">{new Date(p.openedAt).toISOString().slice(0, 10)}</span>
+                </td>
+                <td className="py-2 pr-3 capitalize">
+                  {p.direction}
+                  {p.leverage ? <span className="meta ml-1">{trimNum(p.leverage, 2)}×</span> : null}
+                </td>
+                <td className="py-2 pr-3 text-right font-mono tabular">{size}</td>
+                <td className="py-2 pr-3 text-right font-mono tabular">{p.notional !== null ? `${formatMoney(p.notional)} ${p.quoteCurrency}` : "—"}</td>
+                <td className="py-2 pr-3 text-right font-mono tabular">{trimNum(p.entryPrice)}</td>
+                <td className="py-2 pr-3 text-right font-mono tabular">
+                  {p.stopLoss !== null ? trimNum(p.stopLoss) : "—"} / {p.takeProfit !== null ? trimNum(p.takeProfit) : "—"}
+                </td>
+                <td className="py-2 pr-3 text-right font-mono tabular">
+                  {p.initialRisk !== null ? `${formatMoney(p.initialRisk)} ${p.currency}` : "—"}
+                  {p.riskPct !== null ? <span className="meta ml-1">{trimNum(p.riskPct, 2)}%</span> : null}
+                </td>
+                <td className="py-2 text-ink-2">{p.accountName}</td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+

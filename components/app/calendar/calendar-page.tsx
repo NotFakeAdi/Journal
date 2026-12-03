@@ -1,5 +1,5 @@
 import Link from "next/link";
-import { formatNumber } from "@/components/ui/format";
+import { formatMoney } from "@/components/ui/format";
 import { Badge, Panel } from "@/components/ui/ui";
 import { WEEKDAY_LABELS } from "@/lib/journal/calc/time";
 import type { AssetClass } from "@/lib/journal/constants";
@@ -57,7 +57,7 @@ export async function CalendarPageBody({ assetClass, searchParams, basePath }: {
         <dl className="flex gap-5 text-sm">
           <div>
             <dt className="meta">Month net</dt>
-            <dd className={`font-mono tabular ${cellTone(calendar.monthTotal.net, calendar.monthTotal.trades)}`}>{formatNumber(calendar.monthTotal.net)}</dd>
+            <dd className={`font-mono tabular ${cellTone(calendar.monthTotal.net, calendar.monthTotal.trades)}`}>{formatMoney(calendar.monthTotal.net)}</dd>
           </div>
           <div>
             <dt className="meta">Closed trades</dt>
@@ -112,7 +112,7 @@ export async function CalendarPageBody({ assetClass, searchParams, basePath }: {
                       </div>
                       {day.trades > 0 ? (
                         <>
-                          <p className={`mt-1 font-mono text-xs tabular ${cellTone(day.net, day.trades)}`}>{formatNumber(day.net)}</p>
+                          <p className={`mt-1 font-mono text-xs tabular ${cellTone(day.net, day.trades)}`}>{formatMoney(day.net)}</p>
                           <p className="meta mt-0.5">
                             {day.trades} · {day.r ?? "—"}R
                           </p>
@@ -127,7 +127,7 @@ export async function CalendarPageBody({ assetClass, searchParams, basePath }: {
                 <td className="p-1.5 text-right align-middle">
                   {week.total.trades > 0 ? (
                     <>
-                      <p className={`font-mono text-xs tabular ${cellTone(week.total.net, week.total.trades)}`}>{formatNumber(week.total.net)}</p>
+                      <p className={`font-mono text-xs tabular ${cellTone(week.total.net, week.total.trades)}`}>{formatMoney(week.total.net)}</p>
                       <p className="meta">{week.total.trades} {week.total.trades === 1 ? "trade" : "trades"}</p>
                     </>
                   ) : null}
@@ -170,7 +170,7 @@ async function DayPanel({ assetClass, date, filter }: { assetClass: AssetClass; 
                 </Link>
               </div>
               <span className={`font-mono tabular ${t.net === null ? "text-muted" : t.net >= 0 ? "text-success" : "text-danger"}`}>
-                {t.net === null ? "open" : `${formatNumber(t.net)} ${t.currency}`}
+                {t.net === null ? "open" : `${formatMoney(t.net)} ${t.currency}`}
               </span>
             </li>
           ))}

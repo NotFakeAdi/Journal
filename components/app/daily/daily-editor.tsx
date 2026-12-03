@@ -4,7 +4,7 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useId, useRef, useState, useTransition, type ReactNode } from "react";
-import { formatNumber } from "@/components/ui/format";
+import { formatMoney } from "@/components/ui/format";
 import { ErrorSummary, useLiveIssues } from "@/components/ui/field-issues";
 import { MediaPickerDialog } from "@/components/ui/media-picker";
 import { useToast } from "@/components/ui/toast";
@@ -373,14 +373,14 @@ export function DailyEditor({ assetClass, date, data, media, today }: { assetCla
                       </Link>
                     </div>
                     <span className={`font-mono tabular ${t.net === null ? "text-muted" : t.net >= 0 ? "text-success" : "text-danger"}`}>
-                      {t.net === null ? "open" : `${formatNumber(t.net)} ${t.currency}`}
+                      {t.net === null ? "open" : `${formatMoney(t.net)} ${t.currency}`}
                       {t.r !== null ? <span className="ml-2 text-xs text-ink-2">{t.r}R</span> : null}
                     </span>
                   </li>
                 ))}
               </ul>
               <p className="meta mt-3">
-                Day net {currencies.length ? currencies.map(([c, n]) => `${n >= 0 ? "+" : ""}${formatNumber(n)} ${c}`).join(", ") : "—"} · {data.wins}W /{" "}
+                Day net {currencies.length ? currencies.map(([c, n]) => `${n >= 0 ? "+" : ""}${formatMoney(n)} ${c}`).join(", ") : "—"} · {data.wins}W /{" "}
                 {data.losses}L / {data.breakevens}BE · Avg R {data.r ?? "—"}
               </p>
             </>

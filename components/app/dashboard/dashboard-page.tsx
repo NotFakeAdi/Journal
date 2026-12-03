@@ -1,5 +1,5 @@
 import Link from "next/link";
-import { formatNumber } from "@/components/ui/format";
+import { formatMoney } from "@/components/ui/format";
 import { Section } from "@/components/ui/section";
 import { Badge, EmptyState } from "@/components/ui/ui";
 import { ASSET_CLASS_LABELS, type AssetClass } from "@/lib/journal/constants";
@@ -80,7 +80,7 @@ export async function DashboardPageBody({ assetClass }: { assetClass: AssetClass
                     <span className="meta">{t.tradeDate}</span>
                   </div>
                   <span className={`font-mono tabular ${t.net === null ? "text-muted" : t.net >= 0 ? "text-success" : "text-danger"}`}>
-                    {t.net === null ? "open" : `${formatNumber(t.net)} ${t.currency}`}
+                    {t.net === null ? "open" : `${formatMoney(t.net)} ${t.currency}`}
                   </span>
                 </li>
               ))}

@@ -1,4 +1,4 @@
-import { formatNumber } from "@/components/ui/format";
+import { formatMoney, formatNumber } from "@/components/ui/format";
 import type { GroupRow, Summary } from "@/lib/journal/calc/metrics";
 
 /** Shared read-only display blocks for the trading-journal analytics/dashboard/review pages. */
@@ -6,9 +6,9 @@ import type { GroupRow, Summary } from "@/lib/journal/calc/metrics";
 export function CoreStatsGrid({ summary, currency }: { summary: Summary; currency: string }) {
   const tiles: { label: string; value: string }[] = [
     { label: "Trades", value: formatNumber(summary.trades) },
-    { label: "Net P&L", value: `${formatNumber(summary.net)} ${currency}` },
-    { label: "Gross profit", value: `${formatNumber(summary.grossProfit)} ${currency}` },
-    { label: "Gross loss", value: `${formatNumber(summary.grossLoss)} ${currency}` },
+    { label: "Net P&L", value: `${formatMoney(summary.net)} ${currency}` },
+    { label: "Gross profit", value: `${formatMoney(summary.grossProfit)} ${currency}` },
+    { label: "Gross loss", value: `${formatMoney(summary.grossLoss)} ${currency}` },
     { label: "Win rate", value: summary.winRate === null ? "—" : `${summary.winRate}%` },
     { label: "Loss rate", value: summary.lossRate === null ? "—" : `${summary.lossRate}%` },
     { label: "Breakeven rate", value: summary.breakevenRate === null ? "—" : `${summary.breakevenRate}%` },
@@ -27,9 +27,9 @@ export function CoreStatsGrid({ summary, currency }: { summary: Summary; currenc
       label: "Current streak",
       value: summary.currentStreak.type === "none" ? "—" : `${summary.currentStreak.count} ${summary.currentStreak.type === "win" ? "win" : "loss"}${summary.currentStreak.count === 1 ? "" : "es"}`,
     },
-    { label: "Max drawdown (closed-trade)", value: `${formatNumber(summary.maxDrawdown)} ${currency}` },
-    { label: "Commission", value: `${formatNumber(summary.commission)} ${currency}` },
-    { label: "Financing", value: `${formatNumber(summary.financing)} ${currency}` },
+    { label: "Max drawdown (closed-trade)", value: `${formatMoney(summary.maxDrawdown)} ${currency}` },
+    { label: "Commission", value: `${formatMoney(summary.commission)} ${currency}` },
+    { label: "Financing", value: `${formatMoney(summary.financing)} ${currency}` },
   ];
   return (
     <div className="overflow-hidden border-y border-ink">
@@ -80,7 +80,7 @@ export function GroupTable({ rows, keyLabel, currency }: { rows: GroupRow[]; key
               </th>
               <td className="py-2 pr-4 text-right font-mono tabular">{r.summary.trades}</td>
               <td className={`py-2 pr-4 text-right font-mono tabular ${r.summary.net >= 0 ? "text-success" : "text-danger"}`}>
-                {formatNumber(r.summary.net)} {currency}
+                {formatMoney(r.summary.net)} {currency}
               </td>
               <td className="py-2 pr-4 text-right font-mono tabular">{r.summary.winRate === null ? "—" : `${r.summary.winRate}%`}</td>
               <td className="py-2 pr-4 text-right font-mono tabular">{r.summary.profitFactor ?? "—"}</td>
@@ -111,7 +111,7 @@ export function LongShortBlock({ long, short, currency }: { long: Summary | null
               <div>
                 <dt className="meta">Net</dt>
                 <dd className={`font-mono tabular ${summary.net >= 0 ? "text-success" : "text-danger"}`}>
-                  {formatNumber(summary.net)} {currency}
+                  {formatMoney(summary.net)} {currency}
                 </dd>
               </div>
               <div>

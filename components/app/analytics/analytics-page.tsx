@@ -2,7 +2,7 @@ import Link from "next/link";
 import { ASSET_CLASS_LABELS, type AssetClass, type Direction } from "@/lib/journal/constants";
 import { countEligibleTrades, loadAnalytics, loadFilterOptions, resolvePeriodPreset, type AnalyticsFilter, type AnalyticsScope } from "@/lib/journal/server/analytics";
 import { Notice, Panel } from "@/components/ui/ui";
-import { formatNumber } from "@/components/ui/format";
+import { formatMoney, formatNumber } from "@/components/ui/format";
 import { Section } from "@/components/ui/section";
 import { DistributionBars, EquityCurveChart, NetBarChart } from "./charts";
 import { InteractiveEquityCurve, InteractiveHistogram } from "./interactive-charts";
@@ -160,13 +160,13 @@ export async function AnalyticsPageBody({ assetClass, searchParams, basePath }: 
                   <div>
                     <dt className="meta">Fees</dt>
                     <dd className="font-mono tabular">
-                      {formatNumber(block.fees ?? 0)} {block.currency}
+                      {formatMoney(block.fees ?? 0)} {block.currency}
                     </dd>
                   </div>
                   <div>
                     <dt className="meta">Funding</dt>
                     <dd className="font-mono tabular">
-                      {formatNumber(block.funding ?? 0)} {block.currency}
+                      {formatMoney(block.funding ?? 0)} {block.currency}
                     </dd>
                   </div>
                 </dl>

@@ -1,4 +1,4 @@
-import { formatNumber } from "@/components/ui/format";
+import { formatMoney } from "@/components/ui/format";
 
 /**
  * Small SVG charts for the trading-journal analytics/dashboard pages. No
@@ -34,7 +34,7 @@ export function EquityCurveChart({ points, currency }: { points: { at: string; n
         <circle cx={x(n - 1)} cy={y(last.cumulative)} r={3.5} className={up ? "fill-success" : "fill-danger"} />
       </svg>
       <p className="meta mt-2">
-        {formatNumber(Math.round(last.cumulative))} {currency} cumulative over {n} closed trade{n === 1 ? "" : "s"}
+        {formatMoney(last.cumulative)} {currency} cumulative over {n} closed trade{n === 1 ? "" : "s"}
       </p>
       <table className="sr-only">
         <caption>Equity curve, {currency}</caption>
@@ -66,7 +66,7 @@ export function NetBarChart({ rows, currency }: { rows: { label: string; net: nu
               <div className={up ? "h-full bg-success" : "h-full bg-danger"} style={{ width: `${pct}%` }} />
             </div>
             <span className={`w-20 shrink-0 text-right font-mono tabular ${up ? "text-success" : "text-danger"}`}>
-              {formatNumber(Math.round(r.net))} {currency}
+              {formatMoney(r.net)} {currency}
             </span>
           </div>
         );

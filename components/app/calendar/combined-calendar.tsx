@@ -1,5 +1,5 @@
 import Link from "next/link";
-import { formatNumber } from "@/components/ui/format";
+import { formatMoney } from "@/components/ui/format";
 import { Badge, Panel } from "@/components/ui/ui";
 import { WEEKDAY_LABELS } from "@/lib/journal/calc/time";
 import { ASSET_CLASS_LABELS } from "@/lib/journal/constants";
@@ -10,7 +10,7 @@ import type { CalendarSearchParams } from "./calendar-page";
 
 function moneyRow(byCurrency: { currency: string; net: number }[]) {
   if (!byCurrency.length) return "—";
-  return byCurrency.map((c) => `${c.net >= 0 ? "+" : ""}${formatNumber(c.net)} ${c.currency}`).join(" · ");
+  return byCurrency.map((c) => `${c.net >= 0 ? "+" : ""}${formatMoney(c.net)} ${c.currency}`).join(" · ");
 }
 
 function cellTone(net: number): string {
@@ -186,7 +186,7 @@ async function CombinedDayPanel({ date, filter }: { date: string; filter: Calend
                 </Link>
               </div>
               <span className={`font-mono tabular ${t.net === null ? "text-muted" : t.net >= 0 ? "text-success" : "text-danger"}`}>
-                {t.net === null ? "open" : `${formatNumber(t.net)} ${t.currency}`}
+                {t.net === null ? "open" : `${formatMoney(t.net)} ${t.currency}`}
               </span>
             </li>
           ))}
