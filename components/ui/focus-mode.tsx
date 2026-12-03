@@ -1,7 +1,8 @@
 "use client";
 
+import { createPortal } from "react-dom";
+
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { cx } from "./ui";
 import { focusModeReducer, INITIAL_FOCUS_STATE, parseFocusActive, serializeFocusActive, FOCUS_MODE_STORAGE_KEY } from "./focus-mode-state";
 
 /**
@@ -16,7 +17,7 @@ import { focusModeReducer, INITIAL_FOCUS_STATE, parseFocusActive, serializeFocus
  * monthly review): it used to be reimplemented per editor, each with its own
  * fixed-overlay markup and local state. A page that wants to show something
  * (its save status) inside the focus-mode chrome registers it with
- * `useFocusModeStatus` instead of rendering its own overlay.
+ * `<FocusModeStatus>` instead of rendering its own overlay.
  */
 
 type FocusModeApi = {
@@ -24,9 +25,9 @@ type FocusModeApi = {
   enter: () => void;
   exit: () => void;
   toggle: () => void;
-  /** Content a page has registered to stay visible in the focus-mode bar (see `useFocusModeStatus`). */
-  statusSlot: ReactNode;
-  setStatusSlot: (node: ReactNode) => void;
+  /** The element in the focus-mode bar that <FocusModeStatus> portals into (set by AppShell's callback ref). */
+  statusTarget: HTMLElement | null;
+  setStatusTarget: (el: HTMLElement | null) => void;
 };
 
 const FocusModeContext = createContext<FocusModeApi | null>(null);
@@ -45,7 +46,9 @@ export function FocusModeProvider({ children }: { children: ReactNode }) {
   // client (`false` during SSR, same as the chrome it controls staying
   // mounted there).
   const [state, setState] = useState(() => ({ ...INITIAL_FOCUS_STATE, active: readStored() }));
-  const [statusSlot, setStatusSlot] = useState<ReactNode>(null);
+  // The DOM node pages portal their status into. Set once by a callback ref; page content is never
+  // copied into state (that re-rendered the shell on every keystroke and looped).
+  const [statusTarget, setStatusTarget] = useState<HTMLElement | null>(null);
   // Remembers the scroll position entering captured, purely for the restore
   // effect below — never read during render, so it's safe to write outside
   // of it (an effect, same as `prev.current = state` patterns must be).
@@ -92,10 +95,8 @@ export function FocusModeProvider({ children }: { children: ReactNode }) {
   }, [state.active, exit]);
 
   const api = useMemo<FocusModeApi>(
-    // No page's status slot should outlive focus mode turning off — derived
-    // here rather than cleared with its own effect/setState.
-    () => ({ active: state.active, enter, exit, toggle, statusSlot: state.active ? statusSlot : null, setStatusSlot }),
-    [state.active, enter, exit, toggle, statusSlot],
+    () => ({ active: state.active, enter, exit, toggle, statusTarget, setStatusTarget }),
+    [state.active, enter, exit, toggle, statusTarget],
   );
 
   return <FocusModeContext.Provider value={api}>{children}</FocusModeContext.Provider>;
@@ -108,37 +109,12 @@ export function useFocusMode(): FocusModeApi {
 }
 
 /**
- * Registers `node` as the focus-mode status slot (e.g. a save-status line)
- * for as long as the calling component stays mounted and focus mode stays
- * active — so toggling focus mode never unmounts the editor that's showing
- * it, and a page doesn't fight another page's slot once it navigates away.
- * Pass `null` to show nothing.
+ * Shows its children (e.g. a save-status line) in the focus-mode bar while focus mode is on,
+ * via a portal into the bar's slot: the editor keeps rendering it as part of its own tree, so
+ * toggling focus mode never remounts the editor and nothing is copied into shared state.
  */
-export function useFocusModeStatus(node: ReactNode): void {
-  const { active, setStatusSlot } = useFocusMode();
-  useEffect(() => {
-    if (!active) return;
-    setStatusSlot(node);
-    return () => setStatusSlot(null);
-  }, [active, node, setStatusSlot]);
-}
-
-/** Toggle button for the app shell / shortcuts help. Shows the current state and the `f` shortcut. */
-export function FocusModeToggle({ className }: { className?: string }) {
-  const { active, toggle } = useFocusMode();
-  return (
-    <button
-      type="button"
-      onClick={toggle}
-      aria-pressed={active}
-      title="Focus mode (f)"
-      className={cx(
-        "label inline-flex h-8 items-center gap-1.5 border border-rule-soft px-2.5 text-muted transition-colors hover:border-ink hover:text-ink",
-        active && "border-ink text-ink",
-        className,
-      )}
-    >
-      <span aria-hidden>◎</span> Focus
-    </button>
-  );
+export function FocusModeStatus({ children }: { children: ReactNode }) {
+  const { active, statusTarget } = useFocusMode();
+  if (!active || !statusTarget) return null;
+  return createPortal(children, statusTarget);
 }

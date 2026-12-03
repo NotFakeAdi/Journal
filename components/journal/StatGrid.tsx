@@ -10,14 +10,18 @@ export type Stat = { label: string; value: ReactNode; tone?: "pnl" | "neutral"; 
  */
 export function StatGrid({ stats }: { stats: Stat[] }) {
   return (
+    // Columns follow the grid's own width (container queries), not the window's: in a narrow panel
+    // such as the share preview a window-based 6-column layout cut the figures off.
+    <div className="@container">
     <dl className="flex flex-wrap gap-px bg-rule-soft">
       {stats.map((s, i) => (
-        <div key={i} className="min-w-0 grow basis-[calc(50%-1px)] bg-paper p-4 sm:basis-[calc(33.333%-1px)] lg:basis-[calc(16.666%-1px)]">
+        <div key={i} className="min-w-0 grow basis-[calc(50%-1px)] bg-paper p-4 @lg:basis-[calc(33.333%-1px)] @4xl:basis-[calc(16.666%-1px)]">
           <dt className="label text-muted">{s.label}</dt>
-          <dd className="meta tabular mt-2 text-xl text-ink normal-case tracking-normal">{s.value}</dd>
+          <dd className="meta tabular mt-2 break-words text-xl text-ink normal-case tracking-normal">{s.value}</dd>
           {s.sub ? <dd className="meta mt-1 text-muted normal-case tracking-normal">{s.sub}</dd> : null}
         </div>
       ))}
     </dl>
+    </div>
   );
 }

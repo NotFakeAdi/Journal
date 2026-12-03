@@ -4,7 +4,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useTransition, type ReactNode } from "react";
 import { ErrorSummary, useLiveIssues } from "@/components/ui/field-issues";
-import { useFocusMode, useFocusModeStatus } from "@/components/ui/focus-mode";
+import { useFocusMode, FocusModeStatus } from "@/components/ui/focus-mode";
 import { Badge, Button, ConfirmDialog, Notice, buttonClass } from "@/components/ui/ui";
 import { deleteReviewAction, markReviewCompleteAction, reopenReviewAction, saveReflectionAction } from "@/lib/journal/actions/reviews";
 import type { PeriodStatus } from "@/lib/journal/reports";
@@ -25,7 +25,7 @@ const AUTOSAVE_MS = 1200;
  * `components/ui/focus-mode.tsx` provider — hides the app chrome, centres
  * the writing column, Esc/`f` toggle it) hides the toolbar and the computed
  * report too, leaving just the reflection as a distraction-free writing
- * surface; the save status stays visible via `useFocusModeStatus`.
+ * surface; the save status stays visible via `FocusModeStatus`.
  */
 export function ReviewWorkspace({
   review,
@@ -210,9 +210,6 @@ export function ReviewWorkspace({
                 : `Last saved ${new Date(review.updatedAt).toLocaleString("en-GB", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" })}`}
     </span>
   );
-  // Keeps the save status visible inside the focus-mode chrome (rendered by
-  // AppShell) instead of this editor drawing its own overlay.
-  useFocusModeStatus(saveLine);
 
   const editor = (
     <section aria-labelledby="reflection-title" className={focusMode.active ? "mx-auto max-w-[var(--measure)]" : ""}>
@@ -257,6 +254,7 @@ export function ReviewWorkspace({
 
   return (
     <div className="space-y-8">
+      <FocusModeStatus>{saveLine}</FocusModeStatus>
       {!focusMode.active ? (
         <>
           <div className="flex flex-wrap items-center gap-2 border border-rule-soft px-4 py-3">

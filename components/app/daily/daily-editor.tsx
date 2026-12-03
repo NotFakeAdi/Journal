@@ -7,7 +7,7 @@ import { useCallback, useEffect, useId, useRef, useState, useTransition, type Re
 import { WaveBars } from "@/components/motion";
 import { formatMoney } from "@/components/ui/format";
 import { ErrorSummary, useLiveIssues } from "@/components/ui/field-issues";
-import { useFocusMode, useFocusModeStatus } from "@/components/ui/focus-mode";
+import { useFocusMode, FocusModeStatus } from "@/components/ui/focus-mode";
 import { MediaPickerDialog } from "@/components/ui/media-picker";
 import { useToast } from "@/components/ui/toast";
 import { Badge, Button, ConfirmDialog, Field, Select, Textarea } from "@/components/ui/ui";
@@ -323,13 +323,10 @@ export function DailyEditor({ assetClass, date, data, media, today }: { assetCla
       )}
     </span>
   );
-  // Keeps the save status visible inside the focus-mode chrome (rendered by
-  // AppShell) instead of this editor drawing its own overlay — see
-  // components/ui/focus-mode.tsx.
-  useFocusModeStatus(statusNode);
 
   return (
     <div className="space-y-8">
+      <FocusModeStatus>{statusNode}</FocusModeStatus>
       {!focusMode.active ? (
         <div className="space-y-2 border-b border-rule-soft pb-4">
           <div className="flex flex-wrap items-center justify-between gap-3">

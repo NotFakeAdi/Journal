@@ -19,6 +19,7 @@ import { useShortcuts } from "./use-shortcuts";
  */
 export function AppShell({ children }: { children: ReactNode }) {
   const focusMode = useFocusMode();
+  const { setStatusTarget } = focusMode;
   const [helpOpen, setHelpOpen] = useState(false);
   useShortcuts({ openHelp: () => setHelpOpen(true) });
 
@@ -55,7 +56,7 @@ export function AppShell({ children }: { children: ReactNode }) {
       </div>
       {focusMode.active ? (
         <div className="fixed right-4 top-4 z-50 flex items-center gap-3">
-          {focusMode.statusSlot}
+          <span ref={setStatusTarget} className="contents" />
           <button
             type="button"
             onClick={focusMode.exit}

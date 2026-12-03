@@ -1510,7 +1510,11 @@ export function TradeForm({
             {allIssues.length ? (
               <ul className="space-y-1 border-t border-rule-soft px-4 py-2">
                 {allIssues.map((i) => (
-                  <li key={i.field + i.message} className={cx("text-[0.8125rem]", blocking.includes(i) ? "text-error" : "text-warning")}>
+                  // Before anything is typed or a save is tried these are guidance, not errors: neutral, not red.
+                  <li
+                    key={i.field + i.message}
+                    className={cx("text-[0.8125rem]", !live.submitted && !form.entryPrice && !form.quantity ? "text-muted" : blocking.includes(i) ? "text-error" : "text-warning")}
+                  >
                     {i.message}
                   </li>
                 ))}
@@ -1650,9 +1654,9 @@ function DateTimeInput({ value, onChange, hydrated, inputProps }: { value: strin
   // Before hydration the browser's time zone is unknown: render an inert placeholder rather than a wrong time.
   if (!hydrated) return <Input id={inputProps?.id} type="datetime-local" disabled value="" readOnly />;
   return (
-    <div className="flex gap-1.5">
-      <Input {...inputProps} type="datetime-local" value={isoToLocalInput(value)} onChange={(e) => onChange(localInputToIso(e.target.value))} />
-      <Button size="sm" variant="ghost" className="h-10" onClick={() => onChange(new Date(Math.floor(Date.now() / 60_000) * 60_000).toISOString())} title="Set to now">
+    <div className="flex min-w-0 gap-1.5">
+      <Input {...inputProps} className="min-w-0 flex-1" type="datetime-local" value={isoToLocalInput(value)} onChange={(e) => onChange(localInputToIso(e.target.value))} />
+      <Button size="sm" variant="ghost" className="h-10 shrink-0" onClick={() => onChange(new Date(Math.floor(Date.now() / 60_000) * 60_000).toISOString())} title="Set to now">
         Now
       </Button>
     </div>
