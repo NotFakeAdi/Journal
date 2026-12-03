@@ -72,12 +72,12 @@ async function Phases({ searchParams }: { searchParams: PageProps<"/phases">["se
           <table className="w-full min-w-[900px] border-collapse text-left text-sm">
             <thead>
               <tr className="border-y border-ink">
-                <th className="label py-2.5 pr-4 font-semibold">Account</th>
-                <th className="label py-2.5 pr-4 font-semibold">Phase</th>
-                <th className="label py-2.5 pr-4 font-semibold">Status</th>
-                <th className="label py-2.5 pr-4 font-semibold">Dates</th>
-                <th className="label py-2.5 pr-4 text-right font-semibold">Starting</th>
-                <th className="label py-2.5 pr-4 text-right font-semibold">Ending</th>
+                <th scope="col" className="label py-2.5 pr-4 font-semibold">Account</th>
+                <th scope="col" className="label py-2.5 pr-4 font-semibold">Phase</th>
+                <th scope="col" className="label py-2.5 pr-4 font-semibold">Status</th>
+                <th scope="col" className="label py-2.5 pr-4 font-semibold">Dates</th>
+                <th scope="col" className="label py-2.5 pr-4 text-right font-semibold">Starting</th>
+                <th scope="col" className="label py-2.5 pr-4 text-right font-semibold">Ending</th>
               </tr>
             </thead>
             <tbody>

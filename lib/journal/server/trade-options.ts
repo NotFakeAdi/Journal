@@ -1,5 +1,5 @@
 import "server-only";
-import { and, asc, desc, eq, inArray, ne, sql } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNull, ne, sql } from "drizzle-orm";
 import { db, schema } from "@/db";
 import { EMOTION_SUGGESTIONS, ENTRY_MODEL_SUGGESTIONS, MARKET_BIAS_SUGGESTIONS, type AssetClass } from "../constants";
 
@@ -39,7 +39,7 @@ export type TradeOptions = {
 export async function usedLabels(list: "entryModels" | "confluences", assetClass?: AssetClass, limit = 500): Promise<string[]> {
   const t = schema.tjTrades;
   const column = list === "entryModels" ? t.entryModels : t.confluences;
-  const where = assetClass ? sql`where ${t.assetClass} = ${assetClass}` : sql``;
+  const where = assetClass ? sql`where ${t.deletedAt} is null and ${t.assetClass} = ${assetClass}` : sql`where ${t.deletedAt} is null`;
   const res = await db().execute<{ v: string }>(
     sql`select distinct elem.v as v from ${t} cross join lateral jsonb_array_elements_text(${column}) as elem(v) ${where} order by 1 limit ${limit}`,
   );
@@ -48,7 +48,7 @@ export async function usedLabels(list: "entryModels" | "confluences", assetClass
 
 async function usedValues(key: "entryModel" | "marketBias" | "emotionBefore" | "emotionDuring" | "emotionAfter"): Promise<string[]> {
   const column = schema.tjTrades[key];
-  const rows = await db().selectDistinct({ v: column }).from(schema.tjTrades).where(ne(column, "")).limit(200);
+  const rows = await db().selectDistinct({ v: column }).from(schema.tjTrades).where(and(ne(column, ""), isNull(schema.tjTrades.deletedAt))).limit(200);
   return rows.map((r) => r.v.trim()).filter(Boolean);
 }
 
@@ -105,7 +105,7 @@ export async function loadTradeOptions(assetClass: AssetClass): Promise<TradeOpt
   const [last] = await db()
     .select({ accountId: schema.tjTrades.accountId, instrumentId: schema.tjTrades.instrumentId })
     .from(schema.tjTrades)
-    .where(eq(schema.tjTrades.assetClass, assetClass))
+    .where(and(eq(schema.tjTrades.assetClass, assetClass), isNull(schema.tjTrades.deletedAt)))
     .orderBy(desc(schema.tjTrades.createdAt))
     .limit(1);
 

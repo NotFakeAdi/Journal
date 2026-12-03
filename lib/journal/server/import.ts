@@ -1,5 +1,5 @@
 import "server-only";
-import { and, desc, eq, inArray } from "drizzle-orm";
+import { and, desc, eq, inArray, isNotNull } from "drizzle-orm";
 import { db, schema } from "@/db";
 import type { AssetClass } from "../constants";
 import { blockingIssues } from "../calc/common";
@@ -33,13 +33,45 @@ export async function getImportBatch(id: string): Promise<ImportBatchRow | null>
   return row ?? null;
 }
 
-/** Existing duplicate keys for every trade already on this account (any batch, any status). */
+/**
+ * Existing duplicate keys for every trade already on this account (any batch,
+ * any status), including trades in Recently deleted: those still hold their
+ * (account, external id), so they block a re-import (see loadDeletedDupKeys).
+ */
 export async function loadExistingDupKeys(accountId: string): Promise<string[]> {
   const rows = await db()
     .select({ externalId: schema.tjTrades.externalId, openedAt: schema.tjTrades.openedAt, entryPrice: schema.tjTrades.entryPrice, quantity: schema.tjTrades.quantity })
     .from(schema.tjTrades)
     .where(eq(schema.tjTrades.accountId, accountId));
   return rows.map((r) => duplicateKey({ accountId, externalId: r.externalId, openedAt: r.openedAt.toISOString(), entryPrice: r.entryPrice, quantity: r.quantity }));
+}
+
+/** Duplicate key → label of a trade in Recently deleted on this account. A matching import row is never resurrected silently. */
+export async function loadDeletedDupKeys(accountId: string): Promise<Map<string, string>> {
+  const rows = await db()
+    .select({
+      externalId: schema.tjTrades.externalId,
+      openedAt: schema.tjTrades.openedAt,
+      entryPrice: schema.tjTrades.entryPrice,
+      quantity: schema.tjTrades.quantity,
+      tradeDate: schema.tjTrades.tradeDate,
+      direction: schema.tjTrades.direction,
+      symbol: schema.tjInstruments.symbol,
+    })
+    .from(schema.tjTrades)
+    .innerJoin(schema.tjInstruments, eq(schema.tjInstruments.id, schema.tjTrades.instrumentId))
+    .where(and(eq(schema.tjTrades.accountId, accountId), isNotNull(schema.tjTrades.deletedAt)));
+  return new Map(
+    rows.map((r) => [
+      duplicateKey({ accountId, externalId: r.externalId, openedAt: r.openedAt.toISOString(), entryPrice: r.entryPrice, quantity: r.quantity }),
+      `${r.symbol} ${r.direction} on ${r.tradeDate}${r.externalId ? ` (ticket ${r.externalId})` : ""}`,
+    ]),
+  );
+}
+
+/** The import message for a row that matches a soft-deleted trade. */
+export function deletedDuplicateMessage(label: string): string {
+  return `Matches ${label}, which was deleted earlier: restore it from Recently deleted, or delete it permanently first, then import again.`;
 }
 
 export type CommitInput = {
@@ -60,6 +92,7 @@ export async function commitImportBatch(input: CommitInput): Promise<CommitResul
   if (!account) throw new Error("Account not found.");
 
   const existingKeys = new Set(await loadExistingDupKeys(input.accountId));
+  const deletedKeys = await loadDeletedDupKeys(input.accountId);
   const seenInBatch = new Set<string>();
   const errorDetail: { row: number; message: string }[] = input.mappingErrors.map((e) => ({ row: e.row, message: e.message }));
   let duplicates = 0;
@@ -106,6 +139,13 @@ export async function commitImportBatch(input: CommitInput): Promise<CommitResul
       entryPrice: parsed.entryPrice as number,
       quantity: parsed.quantity as number,
     });
+    const deletedLabel = deletedKeys.get(key);
+    if (deletedLabel && !seenInBatch.has(key)) {
+      // Reported as a row error, never re-created or restored silently.
+      seenInBatch.add(key);
+      errorDetail.push({ row: parsed.row, message: deletedDuplicateMessage(deletedLabel) });
+      continue;
+    }
     if (existingKeys.has(key) || seenInBatch.has(key)) {
       duplicates += 1;
       continue;

@@ -3,6 +3,7 @@
 /* eslint-disable @next/next/no-img-element -- private /media/<id> thumbnails, served with an owner check, not via next/image */
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { Lightbox } from "@/components/motion/lightbox";
+import { ProgressRing, WaveBars } from "@/components/motion";
 import { MediaPickerDialog } from "@/components/ui/media-picker";
 import { useToast } from "@/components/ui/toast";
 import { Button, cx, Input, Select } from "@/components/ui/ui";
@@ -191,10 +192,9 @@ export function TradeMediaEditor({
         <ul className="space-y-1.5" aria-live="polite">
           {uploads.map((u) => (
             <li key={u.key} className="flex items-center gap-3 text-[0.8125rem] text-ink-2">
+              <WaveBars className="text-muted" />
               <span className="min-w-0 flex-1 truncate">Uploading {u.name}</span>
-              <span className="h-1 w-32 bg-paper-2" aria-hidden>
-                <span className="block h-full bg-ink transition-[width]" style={{ width: `${Math.round(u.progress * 100)}%` }} />
-              </span>
+              <ProgressRing value={u.progress} size={18} strokeWidth={2.5} className="text-ink" />
               <span className="w-10 text-right font-mono tabular">{Math.round(u.progress * 100)}%</span>
             </li>
           ))}

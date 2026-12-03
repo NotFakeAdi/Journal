@@ -6,6 +6,11 @@ import { NextResponse, type NextRequest } from "next/server";
  * (requireOwnerPage), action (requireOwner) and route handler, against
  * owner_sessions.
  *
+ * Only the owner session cookie counts. The trusted-device cookie
+ * (journal_device) is never read here or in requireOwner/requireOwnerPage:
+ * it only lifts the overall lockout at the entrance (lib/auth/device.ts) and
+ * grants no access by itself.
+ *
  * Not gated here (each authorises itself):
  *  - /enter            the owner entrance
  *  - /s/<publicId>/**  guest shares, with their own share-scoped sessions;

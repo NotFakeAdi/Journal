@@ -38,7 +38,7 @@ export function GuestFrame({ children, expiresAt, leave }: { children: ReactNode
 export function GuestView({ view }: { view: ShareView }) {
   switch (view.kind) {
     case "trade":
-      return <SharedTradeView title={view.title} trade={view.trade} notes={view.notes} media={view.media} />;
+      return <SharedTradeView title={view.title} trade={view.trade} media={view.media} />;
     case "review":
       return <SharedReviewView view={view} />;
     case "report":

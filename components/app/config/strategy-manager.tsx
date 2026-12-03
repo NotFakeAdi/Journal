@@ -92,17 +92,17 @@ export function StrategyManager({ strategies }: { strategies: StrategyRow[] }) {
           <table className="w-full min-w-[920px] border-collapse text-left text-sm">
             <thead>
               <tr className="border-b border-rule-soft">
-                <th className="label py-2">Name</th>
-                <th className="label py-2">Kind</th>
-                <th className="label py-2">Trades</th>
-                <th className="label py-2">Win rate</th>
-                <th className="label py-2">Net</th>
-                <th className="label py-2">Avg R</th>
-                <th className="label py-2">Profit factor</th>
-                <th className="label py-2">Best session</th>
-                <th className="label py-2">Top mistake</th>
-                <th className="label py-2">Status</th>
-                <th />
+                <th scope="col" className="label py-2">Name</th>
+                <th scope="col" className="label py-2">Kind</th>
+                <th scope="col" className="label py-2">Trades</th>
+                <th scope="col" className="label py-2">Win rate</th>
+                <th scope="col" className="label py-2">Net</th>
+                <th scope="col" className="label py-2">Avg R</th>
+                <th scope="col" className="label py-2">Profit factor</th>
+                <th scope="col" className="label py-2">Best session</th>
+                <th scope="col" className="label py-2">Top mistake</th>
+                <th scope="col" className="label py-2">Status</th>
+                <th scope="col" />
               </tr>
             </thead>
             <tbody>

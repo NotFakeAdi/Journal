@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import { Suspense } from "react";
-import { RestorePanel } from "@/components/app/import/restore-panel";
+import { MediaArchivePanel } from "@/components/app/export/media-archive-panel";
+import { RestorePanel } from "@/components/app/export/restore-panel";
 import { Section } from "@/components/ui/section";
 import { Bone } from "@/components/ui/skeletons";
 import { PageHeader } from "@/components/ui/ui";
@@ -37,7 +38,7 @@ const EXPORTS: { group: string; items: { href: string; label: string; note: stri
 export default function ExportPage() {
   return (
     <div className="space-y-10">
-      <PageHeader eyebrow="Data" title="Export & backup" description="Download your journal as spreadsheets or one complete backup, and restore a backup into an empty journal." />
+      <PageHeader eyebrow="Data" title="Export & backup" description="Download your journal as spreadsheets or one complete backup, and restore a backup into this journal." />
       <Suspense fallback={<Bone className="h-96 w-full" aria-hidden />}>
         <Content />
       </Suspense>
@@ -70,14 +71,26 @@ async function Content() {
 
       <Section
         title="Complete backup"
-        description="Everything needed to rebuild the journal: accounts, phases, snapshots, firms, rule templates, instruments, strategies, tags, trades with their details, fills, links and screenshot references, daily journals, reviews, transactions, FX rates, settings and import history. Never includes your access code, sessions or shares. Image files stay in storage; the backup holds their records."
+        description="Everything needed to rebuild the journal: accounts, phases, snapshots, firms, rule templates, instruments, strategies, tags, trades with their details, fills, context and links, daily journals, reviews, transactions, FX rates, settings, import history, and every image record with a hash of its file. Never includes your access code, sessions, devices or shares. Trades in Recently deleted are left out unless you include them."
       >
-        <a href="/export/backup" className="inline-flex h-10 items-center border border-ink px-4 text-sm font-medium text-ink transition-colors hover:bg-ink hover:text-paper">
-          Download complete JSON backup
-        </a>
+        <div className="flex flex-wrap gap-2">
+          <a href="/export/backup" className="inline-flex h-10 items-center border border-ink px-4 text-sm font-medium text-ink transition-colors hover:bg-ink hover:text-paper">
+            Download complete JSON backup
+          </a>
+          <a href="/export/backup?includeDeleted=1" className="inline-flex h-10 items-center border border-rule-soft px-4 text-sm text-ink transition-colors hover:border-ink">
+            Including recently deleted trades
+          </a>
+        </div>
       </Section>
 
-      <Section title="Restore from backup" description="Upload a backup to check it first; restoring only happens after you confirm.">
+      <Section
+        title="Media archive"
+        description="The image files themselves (screenshots, logos, receipts), as a separate download streamed one file at a time. Keep it next to the JSON backup: the backup holds the image records, the archive holds their bytes."
+      >
+        <MediaArchivePanel />
+      </Section>
+
+      <Section title="Restore from backup" description="Upload a backup to see what it would add or change; restoring only happens after you choose how and confirm.">
         <RestorePanel />
       </Section>
     </div>

@@ -51,13 +51,24 @@ export type MetricOptions = { breakevenR?: number; breakevenAmount?: number };
 
 export const DEFAULT_METRIC_OPTIONS: Required<MetricOptions> = { breakevenR: 0.05, breakevenAmount: 0 };
 
+/**
+ * Options over the defaults, ignoring keys that are present but undefined: `{ ...defaults, ...{ breakevenR: undefined } }`
+ * would otherwise erase the default and count breakevens as wins.
+ */
+export function metricOptions(opts: MetricOptions = {}): Required<MetricOptions> {
+  return {
+    breakevenR: typeof opts.breakevenR === "number" && Number.isFinite(opts.breakevenR) ? opts.breakevenR : DEFAULT_METRIC_OPTIONS.breakevenR,
+    breakevenAmount: typeof opts.breakevenAmount === "number" && Number.isFinite(opts.breakevenAmount) ? opts.breakevenAmount : DEFAULT_METRIC_OPTIONS.breakevenAmount,
+  };
+}
+
 export function isEligible(t: TradeFact): t is TradeFact & { net: number } {
   return t.status === "closed" && typeof t.net === "number" && Number.isFinite(t.net);
 }
 
 /** Win/loss/breakeven for one closed trade. Only its R and net are read. Every view (calendar, reviews, analytics) uses this with the saved settings. */
 export function outcome(t: Pick<TradeFact, "r"> & { net: number }, opts: MetricOptions = {}): Outcome {
-  const { breakevenR, breakevenAmount } = { ...DEFAULT_METRIC_OPTIONS, ...opts };
+  const { breakevenR, breakevenAmount } = metricOptions(opts);
   if (typeof t.r === "number" && Number.isFinite(t.r)) {
     if (Math.abs(t.r) <= breakevenR) return "breakeven";
   } else if (Math.abs(t.net) <= breakevenAmount) {

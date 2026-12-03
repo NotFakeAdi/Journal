@@ -1,5 +1,9 @@
+"use client";
+
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { formatMonthKey } from "@/components/journal/format";
+import { Segmented } from "@/components/motion";
 import { Badge } from "@/components/ui/ui";
 import { REVIEW_KINDS, REVIEW_SCOPES, type ReviewKind, type ReviewScope } from "@/lib/journal/constants";
 import { rangeLabel } from "@/lib/journal/reports";
@@ -7,35 +11,24 @@ import type { TimelineEntry } from "@/lib/journal/server/reviews";
 import { KIND_LABELS, SCOPE_LABELS, reviewHref } from "./format";
 import { OpenPeriodButton } from "./open-period";
 
-/** Segmented filters as plain links (server-rendered, work without JS). */
+/** Weekly/monthly and Forex/Crypto filters: animated `Segmented` controls that navigate on change (same `/reviews?kind=&scope=` URLs a link row used to produce, so the result is still a plain bookmarkable GET navigation). */
 export function ReviewFilters({ kind, scope }: { kind: ReviewKind; scope: ReviewScope }) {
+  const router = useRouter();
   return (
     <div className="flex flex-wrap gap-4">
-      <Segmented label="Review" items={REVIEW_KINDS.map((k) => ({ key: k, label: KIND_LABELS[k], href: `/reviews?kind=${k}&scope=${scope}` }))} active={kind} />
-      <Segmented label="Scope" items={REVIEW_SCOPES.map((s) => ({ key: s, label: SCOPE_LABELS[s], href: `/reviews?kind=${kind}&scope=${s}` }))} active={scope} />
+      <Segmented
+        label="Review"
+        value={kind}
+        options={REVIEW_KINDS.map((k) => ({ value: k, label: KIND_LABELS[k] }))}
+        onChange={(k) => router.push(`/reviews?kind=${k}&scope=${scope}`)}
+      />
+      <Segmented
+        label="Scope"
+        value={scope}
+        options={REVIEW_SCOPES.map((s) => ({ value: s, label: SCOPE_LABELS[s] }))}
+        onChange={(s) => router.push(`/reviews?kind=${kind}&scope=${s}`)}
+      />
     </div>
-  );
-}
-
-function Segmented({ label, items, active }: { label: string; items: { key: string; label: string; href: string }[]; active: string }) {
-  return (
-    <nav aria-label={label} className="inline-flex border border-rule-soft">
-      {items.map((item, i) => {
-        const on = item.key === active;
-        return (
-          <Link
-            key={item.key}
-            href={item.href}
-            aria-current={on ? "page" : undefined}
-            className={`px-3.5 py-1.5 text-[0.8125rem] transition-colors motion-reduce:transition-none ${i ? "border-l border-rule-soft" : ""} ${
-              on ? "bg-ink text-paper" : "text-ink-2 hover:bg-paper-2 hover:text-ink"
-            }`}
-          >
-            {item.label}
-          </Link>
-        );
-      })}
-    </nav>
   );
 }
 

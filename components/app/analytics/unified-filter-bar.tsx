@@ -1,7 +1,35 @@
+"use client";
+
+import { useState } from "react";
+import { Segmented } from "@/components/motion";
 import { Button, Select } from "@/components/ui/ui";
 import { FOREX_SESSIONS, SESSION_LABELS, TIMEFRAMES } from "@/lib/journal/constants";
 import type { FilterOptions } from "@/lib/journal/server/analytics";
 import { ContextFilters } from "./filter-bar";
+
+const ASSET_CLASS_OPTIONS = [
+  { value: "all", label: "Forex & Crypto" },
+  { value: "forex", label: "Forex" },
+  { value: "crypto", label: "Crypto" },
+] as const;
+type AssetClassFilter = (typeof ASSET_CLASS_OPTIONS)[number]["value"];
+
+const PERIOD_OPTIONS = [
+  { value: "30", label: "30d" },
+  { value: "90", label: "90d" },
+  { value: "180", label: "180d" },
+  { value: "365", label: "365d" },
+  { value: "all", label: "All time" },
+  { value: "custom", label: "Custom" },
+] as const;
+type PeriodFilter = (typeof PERIOD_OPTIONS)[number]["value"];
+
+function isAssetClassFilter(v: string): v is AssetClassFilter {
+  return ASSET_CLASS_OPTIONS.some((o) => o.value === v);
+}
+function isPeriodFilter(v: string): v is PeriodFilter {
+  return PERIOD_OPTIONS.some((o) => o.value === v);
+}
 
 export type UnifiedAnalyticsValues = {
   assetClass?: string;
@@ -25,9 +53,11 @@ export type UnifiedAnalyticsValues = {
 /**
  * The /analytics filter bar: asset class, period preset (with a custom date
  * range and a "last 100 trades" option), then the usual account/phase/
- * strategy/setup/instrument/session/timeframe/direction narrowing. One plain
- * GET form — the browser rewrites the URL, Suspense gives the smooth
- * transition, no client JS needed.
+ * strategy/setup/instrument/session/timeframe/direction narrowing. Still one
+ * plain GET form (the browser rewrites the URL on submit, Suspense gives
+ * the smooth transition) — asset class and period are animated `Segmented`
+ * controls instead of `<select>`s, each backed by a hidden input of the
+ * same name, so submitting the form behaves exactly as it did before.
  */
 export function UnifiedFilterBar({
   action,
@@ -44,31 +74,24 @@ export function UnifiedFilterBar({
   const strategies = options.strategies.filter((s) => s.kind !== "setup");
   const setups = options.strategies.filter((s) => s.kind === "setup");
   const phases = values.accountId ? options.phases.filter((p) => p.accountId === values.accountId) : options.phases;
-  const preset = values.preset || "all";
   const canLast100 = eligibleTrades >= 100;
+
+  const [assetClass, setAssetClass] = useState<AssetClassFilter>(values.assetClass && isAssetClassFilter(values.assetClass) ? values.assetClass : "all");
+  const [preset, setPreset] = useState<PeriodFilter>(values.preset && isPeriodFilter(values.preset) ? values.preset : "all");
 
   return (
     <form method="get" action={action} className="flex flex-wrap items-end gap-3 border border-rule-soft bg-paper-2 p-3">
-      <label className="flex flex-col gap-1 text-xs">
+      <div className="flex flex-col gap-1 text-xs">
         <span className="meta">Asset class</span>
-        <Select name="assetClass" defaultValue={values.assetClass ?? "all"} className="h-9 w-32">
-          <option value="all">Forex &amp; Crypto</option>
-          <option value="forex">Forex</option>
-          <option value="crypto">Crypto</option>
-        </Select>
-      </label>
+        <Segmented label="Asset class" options={ASSET_CLASS_OPTIONS} value={assetClass} onChange={setAssetClass} />
+        <input type="hidden" name="assetClass" value={assetClass} />
+      </div>
 
-      <label className="flex flex-col gap-1 text-xs">
+      <div className="flex flex-col gap-1 text-xs">
         <span className="meta">Period</span>
-        <Select name="preset" defaultValue={preset} className="h-9 w-36">
-          <option value="30">Last 30 days</option>
-          <option value="90">Last 90 days</option>
-          <option value="180">Last 180 days</option>
-          <option value="365">Last 365 days</option>
-          <option value="all">All time</option>
-          <option value="custom">Custom range</option>
-        </Select>
-      </label>
+        <Segmented label="Period" options={PERIOD_OPTIONS} value={preset} onChange={setPreset} />
+        <input type="hidden" name="preset" value={preset} />
+      </div>
 
       {preset === "custom" ? (
         <>
@@ -166,7 +189,7 @@ export function UnifiedFilterBar({
           <option value="short">Short</option>
         </Select>
       </label>
-      {values.assetClass !== "crypto" ? (
+      {assetClass !== "crypto" ? (
         <label className="flex flex-col gap-1 text-xs">
           <span className="meta">Session</span>
           <Select name="session" defaultValue={values.session ?? ""} className="h-9 w-32">

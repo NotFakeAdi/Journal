@@ -1,5 +1,5 @@
 import "server-only";
-import { and, desc, eq, inArray, lt, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, isNull, lt, sql } from "drizzle-orm";
 import { z } from "zod";
 import { db, schema } from "@/db";
 import { generateToken, sha256Hex } from "../auth/crypto";
@@ -15,6 +15,7 @@ import {
   shareStatus,
   type ExpiryChoice,
 } from "./codes";
+import { allowedMediaKinds, effectivePermissions, grantsAnyNotes, normalizePermissions, permissionSummary, presetPermissions, DEFAULT_SHARE_PRESET, type PermissionFlags } from "./permissions";
 import { REPORT_SCOPE_LABELS, type CreatedShare, type ReportScope, type ShareListItem, type ShareResourceOptions, type ShareResourceType } from "./types";
 
 /**
@@ -48,8 +49,15 @@ export const createShareSchema = z.object({
   generateCode: z.boolean().default(false),
   expiry: z.enum(["none", "1", "7", "30", "custom"]).default("7"),
   expiresOn: z.string().nullish(),
-  includeNotes: z.boolean().default(true),
-  includeMedia: z.boolean().default(true),
+  /**
+   * Granular flags (lib/share/permissions.ts). When absent: the legacy
+   * includeNotes/includeMedia pair if either is given, otherwise the
+   * private-leaning default preset ("Performance only").
+   */
+  permissions: z.record(z.string(), z.boolean()).nullish(),
+  /** Legacy switches (trade shares before permissions existed). */
+  includeNotes: z.boolean().optional(),
+  includeMedia: z.boolean().optional(),
 });
 export type CreateShareInput = z.input<typeof createShareSchema>;
 
@@ -63,6 +71,8 @@ export type ShareRecord = {
   title: string;
   includeNotes: boolean;
   includeMedia: boolean;
+  /** As stored: `{}` for shares from before permissions existed (see projections.shareFlags). */
+  permissions: Record<string, boolean>;
   expiresAt: Date | null;
   revokedAt: Date | null;
 };
@@ -76,11 +86,34 @@ const recordColumns = {
   title: schema.shares.title,
   includeNotes: schema.shares.includeNotes,
   includeMedia: schema.shares.includeMedia,
+  permissions: schema.shares.permissions,
   expiresAt: schema.shares.expiresAt,
   revokedAt: schema.shares.revokedAt,
 };
 
-async function assertResource(resourceType: ShareResourceType, resourceId: string | null | undefined, report: unknown): Promise<{ resourceId: string | null; params: Record<string, unknown> }> {
+/**
+ * The flags a new share stores: always one explicit boolean per category, so
+ * the row never falls back to the legacy derivation.
+ */
+export function resolveNewPermissions(
+  resourceType: ShareResourceType,
+  input: { permissions?: Record<string, boolean> | null; includeNotes?: boolean; includeMedia?: boolean },
+): PermissionFlags {
+  if (input.permissions) return normalizePermissions(resourceType, input.permissions);
+  if (input.includeNotes !== undefined || input.includeMedia !== undefined) {
+    return effectivePermissions(resourceType, {}, { includeNotes: input.includeNotes ?? true, includeMedia: input.includeMedia ?? true });
+  }
+  return presetPermissions(resourceType, DEFAULT_SHARE_PRESET);
+}
+
+/** Legacy columns kept consistent with the flags (older readers see the nearest equivalent). */
+function legacyColumns(resourceType: ShareResourceType, flags: PermissionFlags): { includeNotes: boolean; includeMedia: boolean } {
+  if (resourceType !== "trade") return { includeNotes: true, includeMedia: false };
+  return { includeNotes: grantsAnyNotes(flags), includeMedia: allowedMediaKinds(flags).length > 0 };
+}
+
+/** Checks the resource exists (owner side) and returns what a share of it stores. */
+export async function assertResource(resourceType: ShareResourceType, resourceId: string | null | undefined, report: unknown): Promise<{ resourceId: string | null; params: Record<string, unknown> }> {
   if (resourceType === "report") {
     const parsed = reportParamsSchema.safeParse(report);
     if (!parsed.success) throw new ShareError(parsed.error.issues.find((i) => i.code === "custom")?.message ?? "Choose a scope and a date range.");
@@ -88,7 +121,11 @@ async function assertResource(resourceType: ShareResourceType, resourceId: strin
   }
   if (!resourceId) throw new ShareError("Choose what to share.");
   if (resourceType === "trade") {
-    const [row] = await db().select({ id: schema.tjTrades.id }).from(schema.tjTrades).where(eq(schema.tjTrades.id, resourceId)).limit(1);
+    const [row] = await db()
+      .select({ id: schema.tjTrades.id })
+      .from(schema.tjTrades)
+      .where(and(eq(schema.tjTrades.id, resourceId), isNull(schema.tjTrades.deletedAt)))
+      .limit(1);
     if (!row) throw new ShareError("That trade no longer exists.");
   } else {
     const kind = resourceType === "weekly_review" ? "weekly" : "monthly";
@@ -119,6 +156,7 @@ export async function createShare(input: CreateShareInput, now = new Date()): Pr
   const expiry = resolveExpiry(data.expiry as ExpiryChoice, data.expiresOn, now);
   if ("error" in expiry) throw new ShareError(expiry.error);
 
+  const permissions = resolveNewPermissions(data.resourceType, data);
   const publicId = generatePublicId();
   const [row] = await db()
     .insert(schema.shares)
@@ -129,8 +167,8 @@ export async function createShare(input: CreateShareInput, now = new Date()): Pr
       params,
       title: data.title,
       codeHash: await hashAccessCode(code),
-      includeNotes: data.includeNotes,
-      includeMedia: data.includeMedia,
+      ...legacyColumns(data.resourceType, permissions),
+      permissions,
       expiresAt: expiry.expiresAt,
     })
     .returning({ id: schema.shares.id, title: schema.shares.title });
@@ -148,7 +186,7 @@ async function resourceLabels(rows: { resourceType: ShareResourceType; resourceI
       .select({ id: schema.tjTrades.id, tradeDate: schema.tjTrades.tradeDate, direction: schema.tjTrades.direction, symbol: schema.tjInstruments.symbol })
       .from(schema.tjTrades)
       .innerJoin(schema.tjInstruments, eq(schema.tjInstruments.id, schema.tjTrades.instrumentId))
-      .where(inArray(schema.tjTrades.id, tradeIds));
+      .where(and(inArray(schema.tjTrades.id, tradeIds), isNull(schema.tjTrades.deletedAt)));
     for (const t of trades) out.set(t.id, `${t.symbol} ${t.direction} · ${t.tradeDate}`);
   }
   if (reviewIds.length) {
@@ -183,7 +221,9 @@ export async function listShares(now = new Date()): Promise<ShareListItem[]> {
     .from(schema.shares)
     .orderBy(desc(schema.shares.createdAt));
   const labels = await resourceLabels(rows);
-  return rows.map((r) => ({
+  return rows.map((r) => {
+    const permissions = effectivePermissions(r.resourceType, r.permissions, { includeNotes: r.includeNotes, includeMedia: r.includeMedia });
+    return {
     id: r.id,
     publicId: r.publicId,
     path: sharePath(r.publicId),
@@ -193,13 +233,32 @@ export async function listShares(now = new Date()): Promise<ShareListItem[]> {
     title: r.title,
     includeNotes: r.includeNotes,
     includeMedia: r.includeMedia,
+    permissions,
+    permissionSummary: permissionSummary(r.resourceType, permissions),
     status: shareStatus(r, now),
     expiresAt: r.expiresAt?.toISOString() ?? null,
     revokedAt: r.revokedAt?.toISOString() ?? null,
     createdAt: r.createdAt.toISOString(),
     lastAccessedAt: r.lastAccessedAt?.toISOString() ?? null,
     accessCount: r.accessCount,
-  }));
+    };
+  });
+}
+
+/**
+ * Replaces a share's flags (owner). Takes effect on the guest's next request:
+ * every guest page and image re-reads the share.
+ */
+export async function updateSharePermissions(id: string, permissions: Record<string, boolean>): Promise<boolean> {
+  const [row] = await db().select({ resourceType: schema.shares.resourceType }).from(schema.shares).where(eq(schema.shares.id, id)).limit(1);
+  if (!row) throw new ShareError("That share no longer exists.");
+  const flags = normalizePermissions(row.resourceType, permissions);
+  const updated = await db()
+    .update(schema.shares)
+    .set({ permissions: flags, ...legacyColumns(row.resourceType, flags) })
+    .where(eq(schema.shares.id, id))
+    .returning({ id: schema.shares.id });
+  return updated.length > 0;
 }
 
 /** Revokes a share and ends every guest session it has. */
@@ -336,6 +395,7 @@ export async function shareResourceOptions(limit = 60): Promise<ShareResourceOpt
       })
       .from(schema.tjTrades)
       .innerJoin(schema.tjInstruments, eq(schema.tjInstruments.id, schema.tjTrades.instrumentId))
+      .where(isNull(schema.tjTrades.deletedAt))
       .orderBy(desc(schema.tjTrades.tradeDate), desc(schema.tjTrades.openedAt))
       .limit(limit),
     db()
@@ -355,4 +415,14 @@ export async function shareResourceOptions(limit = 60): Promise<ShareResourceOpt
       .filter((r): r is typeof r & { kind: "weekly" | "monthly" } => r.kind === "weekly" || r.kind === "monthly")
       .map((r) => ({ id: r.id, kind: r.kind, label: reviewLabel(r) })),
   };
+}
+
+/** What an existing share points at (owner side: preview while editing its permissions). */
+export async function getShareTarget(id: string): Promise<{ resourceType: ShareResourceType; resourceId: string | null; params: Record<string, unknown>; title: string } | null> {
+  const [row] = await db()
+    .select({ resourceType: schema.shares.resourceType, resourceId: schema.shares.resourceId, params: schema.shares.params, title: schema.shares.title })
+    .from(schema.shares)
+    .where(eq(schema.shares.id, id))
+    .limit(1);
+  return row ?? null;
 }

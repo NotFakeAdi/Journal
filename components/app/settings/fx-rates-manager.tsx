@@ -86,11 +86,11 @@ export function FxRatesManager({ rates }: { rates: FxRateRow[] }) {
         <table className="w-full border-collapse text-left text-sm">
           <thead>
             <tr className="border-b border-ink">
-              <th className="label py-2 pr-4 font-semibold">Pair</th>
-              <th className="label py-2 pr-4 text-right font-semibold">Rate</th>
-              <th className="label py-2 pr-4 font-semibold">As of</th>
-              <th className="label py-2 font-semibold">Note</th>
-              <th className="label py-2" />
+              <th scope="col" className="label py-2 pr-4 font-semibold">Pair</th>
+              <th scope="col" className="label py-2 pr-4 text-right font-semibold">Rate</th>
+              <th scope="col" className="label py-2 pr-4 font-semibold">As of</th>
+              <th scope="col" className="label py-2 font-semibold">Note</th>
+              <th scope="col" className="label py-2" />
             </tr>
           </thead>
           <tbody>

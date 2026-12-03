@@ -12,8 +12,8 @@ import * as schema from "../../db/schema";
  *    server instance starts (see instrumentation.ts). Concurrent first starts
  *    agree on one value (insert … on conflict do nothing, then read back).
  *
- * AUTH_SECRET keys the hashes of client network addresses, trusted-device
- * cookies and local upload signatures. Keeping it in an env var is slightly
+ * AUTH_SECRET keys the hashes of client network addresses
+ * and local upload signatures. Keeping it in an env var is slightly
  * stronger (it stays outside the database); the database fallback means a
  * fresh deployment works without a manual secret step.
  */

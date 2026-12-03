@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useTransition, type ReactNode } from "react";
 import { ErrorSummary, useLiveIssues } from "@/components/ui/field-issues";
+import { useFocusMode, useFocusModeStatus } from "@/components/ui/focus-mode";
 import { Badge, Button, ConfirmDialog, Notice, buttonClass } from "@/components/ui/ui";
 import { deleteReviewAction, markReviewCompleteAction, reopenReviewAction, saveReflectionAction } from "@/lib/journal/actions/reviews";
 import type { PeriodStatus } from "@/lib/journal/reports";
@@ -20,8 +21,11 @@ const AUTOSAVE_MS = 1200;
  * export, delete), the computed report (passed in, read-only) and the
  * personal reflection — one column of auto-growing textareas that autosave
  * after a pause and on Save / Ctrl+S. Unsaved changes are guarded on
- * reload, tab close and in-app link clicks. Focus mode hides the report and
- * the app chrome (a full-screen writing surface; Esc leaves it).
+ * reload, tab close and in-app link clicks. Focus mode (the shared
+ * `components/ui/focus-mode.tsx` provider — hides the app chrome, centres
+ * the writing column, Esc/`f` toggle it) hides the toolbar and the computed
+ * report too, leaving just the reflection as a distraction-free writing
+ * surface; the save status stays visible via `useFocusModeStatus`.
  */
 export function ReviewWorkspace({
   review,
@@ -45,7 +49,7 @@ export function ReviewWorkspace({
   const [values, setValues] = useState<Record<string, string>>(() => Object.fromEntries(sections.map(([k]) => [k, review.reflection[k] ?? ""])));
   const saved = useRef<Record<string, string>>(values);
   const [state, setState] = useState<SaveState>({ kind: "idle" });
-  const [focus, setFocus] = useState(false);
+  const focusMode = useFocusMode();
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [busy, startBusy] = useTransition();
   const [actionError, setActionError] = useState<string | null>(null);
@@ -130,28 +134,18 @@ export function ReviewWorkspace({
     };
   }, [isDirty]);
 
-  // Ctrl/Cmd+S saves; Esc leaves focus mode.
+  // Ctrl/Cmd+S saves. Esc/`f` (leaving or toggling focus mode) are handled
+  // by the shared FocusModeProvider.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") {
         e.preventDefault();
         if (!locked) void save();
-      } else if (e.key === "Escape" && focus) {
-        setFocus(false);
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [focus, locked, save]);
-
-  useEffect(() => {
-    if (!focus) return;
-    const prev = document.body.style.overflow;
-    document.body.style.overflow = "hidden";
-    return () => {
-      document.body.style.overflow = prev;
-    };
-  }, [focus]);
+  }, [locked, save]);
 
   function complete() {
     setActionError(null);
@@ -216,9 +210,12 @@ export function ReviewWorkspace({
                 : `Last saved ${new Date(review.updatedAt).toLocaleString("en-GB", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" })}`}
     </span>
   );
+  // Keeps the save status visible inside the focus-mode chrome (rendered by
+  // AppShell) instead of this editor drawing its own overlay.
+  useFocusModeStatus(saveLine);
 
   const editor = (
-    <section aria-labelledby="reflection-title" className={focus ? "mx-auto max-w-[var(--measure)]" : ""}>
+    <section aria-labelledby="reflection-title" className={focusMode.active ? "mx-auto max-w-[var(--measure)]" : ""}>
       <div className="flex flex-wrap items-baseline justify-between gap-3 border-t border-ink pt-3">
         <h2 id="reflection-title" className="label text-ink">
           Personal reflection
@@ -258,66 +255,54 @@ export function ReviewWorkspace({
     </section>
   );
 
-  if (focus) {
-    return (
-      <div className="fixed inset-0 z-50 overflow-y-auto bg-paper" role="region" aria-label="Focus mode">
-        <div className="sticky top-0 z-10 border-b border-rule-soft bg-paper">
-          <div className="mx-auto flex max-w-[var(--measure)] items-center justify-between gap-3 px-4 py-3">
-            <span className="label text-muted">Focus mode</span>
-            <Button size="sm" variant="secondary" onClick={() => setFocus(false)}>
-              Exit focus (Esc)
-            </Button>
-          </div>
-        </div>
-        <div className="px-4 py-8">{editor}</div>
-      </div>
-    );
-  }
-
   return (
     <div className="space-y-8">
-      <div className="flex flex-wrap items-center gap-2 border border-rule-soft px-4 py-3">
-        {status}
-        <span className="flex-1" />
-        <Button size="sm" variant="ghost" onClick={() => setFocus(true)} aria-pressed={focus}>
-          Focus
-        </Button>
-        <Link href={`/reviews/${review.id}/print`} className={buttonClass("ghost", "sm")}>
-          Export PDF
-        </Link>
-        {share}
-        {locked ? (
-          <Button size="sm" variant="secondary" onClick={reopen} loading={busy}>
-            Reopen
-          </Button>
-        ) : (
-          <Button
-            size="sm"
-            variant="secondary"
-            onClick={complete}
-            loading={busy}
-            disabled={!canComplete}
-            title={canComplete ? undefined : completionUnavailableMessage(endsOn)}
-          >
-            Mark complete
-          </Button>
-        )}
-        <Button size="sm" variant="ghost" onClick={() => setConfirmDelete(true)}>
-          Delete
-        </Button>
-      </div>
-      {!locked && !canComplete ? <Notice tone="warning">{completionUnavailableMessage(endsOn)}</Notice> : null}
-      {actionError ? <Notice tone="error">{actionError}</Notice> : null}
+      {!focusMode.active ? (
+        <>
+          <div className="flex flex-wrap items-center gap-2 border border-rule-soft px-4 py-3">
+            {status}
+            <span className="flex-1" />
+            <Button size="sm" variant="ghost" onClick={focusMode.enter}>
+              Focus
+            </Button>
+            <Link href={`/reviews/${review.id}/print`} className={buttonClass("ghost", "sm")}>
+              Export PDF
+            </Link>
+            {share}
+            {locked ? (
+              <Button size="sm" variant="secondary" onClick={reopen} loading={busy}>
+                Reopen
+              </Button>
+            ) : (
+              <Button
+                size="sm"
+                variant="secondary"
+                onClick={complete}
+                loading={busy}
+                disabled={!canComplete}
+                title={canComplete ? undefined : completionUnavailableMessage(endsOn)}
+              >
+                Mark complete
+              </Button>
+            )}
+            <Button size="sm" variant="ghost" onClick={() => setConfirmDelete(true)}>
+              Delete
+            </Button>
+          </div>
+          {!locked && !canComplete ? <Notice tone="warning">{completionUnavailableMessage(endsOn)}</Notice> : null}
+          {actionError ? <Notice tone="error">{actionError}</Notice> : null}
 
-      <section aria-labelledby="report-title" className="space-y-4">
-        <div className="border-t border-ink pt-3">
-          <h2 id="report-title" className="label text-ink">
-            Performance report
-          </h2>
-          <p className="mt-1 text-[0.8125rem] text-muted">Computed from your trades every time this page loads. Read-only.</p>
-        </div>
-        {report}
-      </section>
+          <section aria-labelledby="report-title" className="space-y-4">
+            <div className="border-t border-ink pt-3">
+              <h2 id="report-title" className="label text-ink">
+                Performance report
+              </h2>
+              <p className="mt-1 text-[0.8125rem] text-muted">Computed from your trades every time this page loads. Read-only.</p>
+            </div>
+            {report}
+          </section>
+        </>
+      ) : null}
 
       {editor}
 
@@ -372,7 +357,7 @@ function GrowingTextarea({
       onInput={onInput}
       aria-invalid={ariaInvalid}
       data-field-state={fieldState}
-      className="block w-full resize-none overflow-hidden border border-rule-soft bg-paper px-3 py-2.5 font-sans text-[0.9375rem] leading-relaxed text-ink transition-colors placeholder:text-muted/70 hover:border-muted focus:border-ink focus:outline-none read-only:bg-paper-2/40 motion-reduce:transition-none aria-invalid:border-danger"
+      className="block w-full resize-none overflow-hidden border border-rule-soft bg-paper px-3 py-2.5 font-sans text-[0.9375rem] leading-relaxed text-ink transition-colors placeholder:text-muted/70 hover:border-muted focus:border-ink read-only:bg-paper-2/40 motion-reduce:transition-none aria-invalid:border-danger"
     />
   );
 }

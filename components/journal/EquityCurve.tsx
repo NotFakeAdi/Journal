@@ -54,6 +54,26 @@ export function EquityCurve({ points, currency, title }: { points: CurvePoint[];
         <span className="tabular text-ink">{formatMoney(last.cumulative, currency)}</span>
         <span>{formatDateKey(last.at)}</span>
       </figcaption>
+      {/* Per-point data for assistive tech — the SVG only gives the start/end values and the shape in between. */}
+      <table className="sr-only">
+        <caption>{title}</caption>
+        <thead>
+          <tr>
+            <th scope="col">Date</th>
+            <th scope="col">Net</th>
+            <th scope="col">Cumulative</th>
+          </tr>
+        </thead>
+        <tbody>
+          {points.map((p, i) => (
+            <tr key={i}>
+              <td>{formatDateKey(p.at)}</td>
+              <td>{formatMoney(p.net, currency)}</td>
+              <td>{formatMoney(p.cumulative, currency)}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
     </figure>
   );
 }

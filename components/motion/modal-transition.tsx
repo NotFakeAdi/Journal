@@ -1,10 +1,58 @@
 "use client";
 
 import { AnimatePresence, motion } from "motion/react";
-import { useEffect, useRef, type ReactNode } from "react";
+import { useEffect, useRef, type ReactNode, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import { cn } from "@/components/ui/format";
 import { useReducedMotion } from "./reduced-motion";
+
+const FOCUSABLE_SELECTOR =
+  'a[href],button:not([disabled]),input:not([disabled]),select:not([disabled]),textarea:not([disabled]),[tabindex]:not([tabindex="-1"])';
+
+/**
+ * Shared dialog behaviour for `AnimatedModal`/`Drawer`, both plain
+ * `motion.div`s (not a native `<dialog>`, which would give this for free):
+ * Esc closes; Tab/Shift+Tab cycles focus within `ref`'s container instead
+ * of escaping it into the (not `inert`) rest of the page; focus moves into
+ * the container on open; and whatever had focus before gets it back on
+ * close. `components/command/command-palette.tsx` and
+ * `components/shell/mobile-nav.tsx` used to each do this locally around
+ * these two components — it lives here once now so every caller gets it.
+ */
+function useDialogFocus(ref: RefObject<HTMLElement | null>, open: boolean, onClose: () => void) {
+  const opener = useRef<Element | null>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    opener.current = document.activeElement;
+    const focusables = () => (ref.current ? Array.from(ref.current.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)) : []);
+    (focusables()[0] ?? ref.current)?.focus();
+
+    function onKey(e: KeyboardEvent) {
+      if (e.key === "Escape") {
+        onClose();
+        return;
+      }
+      if (e.key !== "Tab") return;
+      const list = focusables();
+      if (!list.length) return;
+      const first = list[0];
+      const last = list[list.length - 1];
+      if (e.shiftKey && document.activeElement === first) {
+        e.preventDefault();
+        last.focus();
+      } else if (!e.shiftKey && document.activeElement === last) {
+        e.preventDefault();
+        first.focus();
+      }
+    }
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("keydown", onKey);
+      if (opener.current instanceof HTMLElement) opener.current.focus();
+    };
+  }, [open, onClose, ref]);
+}
 
 /**
  * Animated wrapper around `components/ui/ui.tsx`'s `<Dialog>`. `<Dialog>`
@@ -28,10 +76,8 @@ export function AnimatedModal({
   describedBy?: string;
 }) {
   const reduced = useReducedMotion();
-  const mounted = useRef(false);
-  useEffect(() => {
-    mounted.current = true;
-  }, []);
+  const containerRef = useRef<HTMLDivElement>(null);
+  useDialogFocus(containerRef, open, onClose);
 
   if (typeof document === "undefined") return null;
 
@@ -39,10 +85,12 @@ export function AnimatedModal({
     <AnimatePresence>
       {open ? (
         <motion.div
+          ref={containerRef}
           role="dialog"
           aria-modal="true"
           aria-labelledby={labelledBy}
           aria-describedby={describedBy}
+          tabIndex={-1}
           className="fixed inset-0 z-[90] flex items-center justify-center p-4"
           initial={reduced ? false : { opacity: 0 }}
           animate={{ opacity: 1 }}
@@ -94,14 +142,8 @@ export function Drawer({
   title?: string;
 }) {
   const reduced = useReducedMotion();
-  useEffect(() => {
-    if (!open) return;
-    function onKey(e: KeyboardEvent) {
-      if (e.key === "Escape") onClose();
-    }
-    document.addEventListener("keydown", onKey);
-    return () => document.removeEventListener("keydown", onKey);
-  }, [open, onClose]);
+  const panelRef = useRef<HTMLDivElement>(null);
+  useDialogFocus(panelRef, open, onClose);
 
   if (typeof document === "undefined") return null;
 
@@ -115,9 +157,11 @@ export function Drawer({
         <motion.div className="fixed inset-0 z-[90]" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} transition={{ duration: reduced ? 0 : 0.16 }}>
           <div className="absolute inset-0 bg-ink/40" onClick={onClose} aria-hidden />
           <motion.div
+            ref={panelRef}
             role="dialog"
             aria-modal="true"
             aria-label={title}
+            tabIndex={-1}
             className={cn("absolute flex flex-col overflow-y-auto border-ink bg-paper", sidePosition, sideSize)}
             initial={reduced ? false : offscreen}
             animate={{ x: 0, y: 0 }}

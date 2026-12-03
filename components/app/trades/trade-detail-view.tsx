@@ -193,11 +193,11 @@ export function TradeDetailView({ view, media, timeZone }: { view: TradeView; me
             <table className="w-full min-w-[520px] border-collapse text-left text-sm">
               <thead>
                 <tr className="border-b border-rule-soft">
-                  <th className="label py-2">Side</th>
-                  <th className="label py-2">Time</th>
-                  <th className="label py-2 text-right">Price</th>
-                  <th className="label py-2 text-right">Quantity</th>
-                  <th className="label py-2 text-right">Fee</th>
+                  <th scope="col" className="label py-2">Side</th>
+                  <th scope="col" className="label py-2">Time</th>
+                  <th scope="col" className="label py-2 text-right">Price</th>
+                  <th scope="col" className="label py-2 text-right">Quantity</th>
+                  <th scope="col" className="label py-2 text-right">Fee</th>
                 </tr>
               </thead>
               <tbody>

@@ -1,14 +1,38 @@
+import type { ReactNode } from "react";
 import Link from "next/link";
 import { ASSET_CLASS_LABELS, type AssetClass, type Direction } from "@/lib/journal/constants";
 import { countEligibleTrades, loadAnalytics, loadFilterOptions, resolvePeriodPreset, type AnalyticsFilter, type AnalyticsScope } from "@/lib/journal/server/analytics";
 import { Notice, Panel } from "@/components/ui/ui";
 import { formatMoney, formatNumber } from "@/components/ui/format";
 import { Section } from "@/components/ui/section";
+import { Collapsible } from "@/components/motion";
 import { DistributionBars, EquityCurveChart, NetBarChart } from "./charts";
 import { InteractiveEquityCurve, InteractiveHistogram } from "./interactive-charts";
 import { CoreStatsGrid, GroupTable, LongShortBlock } from "./blocks";
 import { JournalFilterBar } from "./filter-bar";
 import { UnifiedFilterBar, type UnifiedAnalyticsValues } from "./unified-filter-bar";
+
+/**
+ * A secondary breakdown block ("By setup", "By weekday", …): same editorial
+ * title/description as `Section`, but genuinely collapsible — there are a
+ * lot of these per page, open by default so nothing that was visible
+ * before is hidden now, just foldable once a reader has seen it.
+ */
+function CollapsibleSection({ title, description, children }: { title: ReactNode; description?: ReactNode; children: ReactNode }) {
+  return (
+    <Collapsible
+      defaultOpen
+      title={
+        <span className="flex flex-col gap-0.5">
+          <span>{title}</span>
+          {description ? <span className="text-[0.8125rem] font-normal normal-case tracking-normal text-muted">{description}</span> : null}
+        </span>
+      }
+    >
+      {children}
+    </Collapsible>
+  );
+}
 
 export type AnalyticsSearchParams = {
   from?: string;
@@ -93,69 +117,69 @@ export async function AnalyticsPageBody({ assetClass, searchParams, basePath }: 
           </Section>
 
           <div className="grid gap-8 lg:grid-cols-2">
-            <Section title="By weekday">
+            <CollapsibleSection title="By weekday">
               <GroupTable rows={block.byWeekday} keyLabel="Weekday" currency={block.currency} />
-            </Section>
-            <Section title="By hour of day" description="Journal time zone.">
+            </CollapsibleSection>
+            <CollapsibleSection title="By hour of day" description="Journal time zone.">
               <GroupTable rows={block.byHour} keyLabel="Hour" currency={block.currency} />
-            </Section>
+            </CollapsibleSection>
           </div>
 
           <div className="grid gap-8 lg:grid-cols-2">
-            <Section title="By setup">
+            <CollapsibleSection title="By setup">
               <GroupTable rows={block.bySetup} keyLabel="Setup" currency={block.currency} />
-            </Section>
-            <Section title="By strategy">
+            </CollapsibleSection>
+            <CollapsibleSection title="By strategy">
               <GroupTable rows={block.byStrategy} keyLabel="Strategy" currency={block.currency} />
-            </Section>
+            </CollapsibleSection>
           </div>
 
           <div className="grid gap-8 lg:grid-cols-2">
-            <Section title="By entry model" description={MULTI_ROW_NOTE}>
+            <CollapsibleSection title="By entry model" description={MULTI_ROW_NOTE}>
               <GroupTable rows={block.byEntryModel} keyLabel="Entry model" currency={block.currency} />
-            </Section>
-            <Section title="By confluence" description={MULTI_ROW_NOTE}>
+            </CollapsibleSection>
+            <CollapsibleSection title="By confluence" description={MULTI_ROW_NOTE}>
               <GroupTable rows={block.byConfluence} keyLabel="Confluence" currency={block.currency} />
-            </Section>
+            </CollapsibleSection>
           </div>
 
           <div className="grid gap-8 lg:grid-cols-2">
-            <Section title="By timeframe">
+            <CollapsibleSection title="By timeframe">
               <GroupTable rows={block.byTimeframe} keyLabel="Timeframe" currency={block.currency} />
-            </Section>
-            <Section title="By emotion (before entry)">
+            </CollapsibleSection>
+            <CollapsibleSection title="By emotion (before entry)">
               <GroupTable rows={block.byEmotion} keyLabel="Emotion" currency={block.currency} />
-            </Section>
+            </CollapsibleSection>
           </div>
 
-          <Section title="By mistake">
+          <CollapsibleSection title="By mistake">
             <GroupTable rows={block.byMistake} keyLabel="Mistake" currency={block.currency} />
-          </Section>
+          </CollapsibleSection>
 
           <div className="grid gap-8 lg:grid-cols-2">
-            <Section title="By account">
+            <CollapsibleSection title="By account">
               <GroupTable rows={block.byAccount} keyLabel="Account" currency={block.currency} />
-            </Section>
-            <Section title="By phase">
+            </CollapsibleSection>
+            <CollapsibleSection title="By phase">
               <GroupTable rows={block.byPhase} keyLabel="Phase" currency={block.currency} />
-            </Section>
+            </CollapsibleSection>
           </div>
 
           {assetClass === "forex" ? (
             <div className="grid gap-8 lg:grid-cols-2">
-              <Section title="By session">{block.bySession ? <GroupTable rows={block.bySession} keyLabel="Session" currency={block.currency} /> : null}</Section>
-              <Section title="Pips">
+              <CollapsibleSection title="By session">{block.bySession ? <GroupTable rows={block.bySession} keyLabel="Session" currency={block.currency} /> : null}</CollapsibleSection>
+              <CollapsibleSection title="Pips">
                 <p className="font-mono text-2xl tabular">{block.pips ? formatNumber(block.pips.total) : "—"}</p>
                 <p className="meta mt-1">Average {block.pips?.average ?? "—"} pips/trade</p>
-              </Section>
+              </CollapsibleSection>
             </div>
           ) : (
             <>
               <div className="grid gap-8 lg:grid-cols-2">
-                <Section title="By instrument">{block.byInstrument ? <GroupTable rows={block.byInstrument} keyLabel="Instrument" currency={block.currency} /> : null}</Section>
-                <Section title="Holding time">{block.byHoldBucket ? <GroupTable rows={block.byHoldBucket} keyLabel="Held for" currency={block.currency} /> : null}</Section>
+                <CollapsibleSection title="By instrument">{block.byInstrument ? <GroupTable rows={block.byInstrument} keyLabel="Instrument" currency={block.currency} /> : null}</CollapsibleSection>
+                <CollapsibleSection title="Holding time">{block.byHoldBucket ? <GroupTable rows={block.byHoldBucket} keyLabel="Held for" currency={block.currency} /> : null}</CollapsibleSection>
               </div>
-              <Section title="Fees &amp; funding">
+              <CollapsibleSection title="Fees &amp; funding">
                 <dl className="grid grid-cols-2 gap-4 text-sm sm:w-80">
                   <div>
                     <dt className="meta">Fees</dt>
@@ -170,7 +194,7 @@ export async function AnalyticsPageBody({ assetClass, searchParams, basePath }: 
                     </dd>
                   </div>
                 </dl>
-              </Section>
+              </CollapsibleSection>
             </>
           )}
         </div>
@@ -337,27 +361,27 @@ export async function UnifiedAnalyticsPageBody({ searchParams, basePath }: { sea
               </Section>
 
               <div className="grid gap-8 lg:grid-cols-2">
-                <Section title="By setup">
+                <CollapsibleSection title="By setup">
                   <GroupTable rows={block.bySetup} keyLabel="Setup" currency={block.currency} />
-                </Section>
-                <Section title="By strategy">
+                </CollapsibleSection>
+                <CollapsibleSection title="By strategy">
                   <GroupTable rows={block.byStrategy} keyLabel="Strategy" currency={block.currency} />
-                </Section>
+                </CollapsibleSection>
               </div>
 
               <div className="grid gap-8 lg:grid-cols-2">
-                <Section title="By entry model" description={MULTI_ROW_NOTE}>
+                <CollapsibleSection title="By entry model" description={MULTI_ROW_NOTE}>
                   <GroupTable rows={block.byEntryModel} keyLabel="Entry model" currency={block.currency} />
-                </Section>
-                <Section title="By confluence" description={MULTI_ROW_NOTE}>
+                </CollapsibleSection>
+                <CollapsibleSection title="By confluence" description={MULTI_ROW_NOTE}>
                   <GroupTable rows={block.byConfluence} keyLabel="Confluence" currency={block.currency} />
-                </Section>
+                </CollapsibleSection>
               </div>
 
               {block.bySession ? (
-                <Section title="By session" description="Forex only.">
+                <CollapsibleSection title="By session" description="Forex only.">
                   <GroupTable rows={block.bySession} keyLabel="Session" currency={block.currency} />
-                </Section>
+                </CollapsibleSection>
               ) : null}
 
               <div className="grid gap-8 lg:grid-cols-2">

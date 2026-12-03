@@ -33,6 +33,7 @@ const PATHS: Record<string, string> = {
   plus: "M10 4v12M4 10h12",
   focus: "M3 7V4a1 1 0 0 1 1-1h3M17 7V4a1 1 0 0 0-1-1h-3M3 13v3a1 1 0 0 0 1 1h3m10-4v3a1 1 0 0 1-1 1h-3",
   chevron: "M7 5l6 5-6 5",
+  help: "M10 17a7 7 0 1 0 0-14 7 7 0 0 0 0 14Zm0-4.3v-.4c0-.8.4-1.2 1-1.6.6-.4 1.1-.9 1.1-1.7 0-1.1-1-1.9-2.1-1.9s-2.1.8-2.1 1.9M10 14.6h.01",
 };
 
 export type IconName = keyof typeof PATHS;

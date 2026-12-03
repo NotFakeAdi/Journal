@@ -82,7 +82,7 @@ export async function CalendarPageBody({ assetClass, searchParams, basePath }: {
         </dl>
       </div>
 
-      <div className="overflow-x-auto">
+      <div key={`${year}-${month}`} className="overflow-x-auto animate-[journal-page-in_0.22s_cubic-bezier(0.2,0.7,0.1,1)_both]">
         <table className="w-full min-w-[40rem] border-collapse text-sm">
           <thead>
             <tr>
@@ -104,7 +104,7 @@ export async function CalendarPageBody({ assetClass, searchParams, basePath }: {
                     <Link
                       href={linkFor({ day: day.date })}
                       aria-current={searchParams.day === day.date ? "page" : undefined}
-                      className={`block h-20 border p-1.5 hover:border-ink ${searchParams.day === day.date ? "border-ink bg-paper-2" : "border-rule-soft"}`}
+                      className={`block h-20 border p-1.5 transition-[transform,background-color,border-color] duration-150 hover:border-ink ${searchParams.day === day.date ? "scale-[1.02] border-ink bg-paper-2" : "border-rule-soft"}`}
                     >
                       <div className="flex items-center justify-between">
                         <span className="font-mono text-xs text-muted">{Number(day.date.slice(8))}</span>

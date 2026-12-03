@@ -332,14 +332,14 @@ export function ImportWizard({ accounts, phases }: { accounts: AccountOption[]; 
             <table className="w-full min-w-[40rem] text-left text-xs">
               <thead className="sticky top-0 bg-paper-2">
                 <tr>
-                  <th className="px-2 py-1.5">Row</th>
-                  <th className="px-2 py-1.5">Symbol</th>
-                  <th className="px-2 py-1.5">Direction</th>
-                  <th className="px-2 py-1.5">Qty</th>
-                  <th className="px-2 py-1.5">Entry</th>
-                  <th className="px-2 py-1.5">Exit</th>
-                  <th className="px-2 py-1.5">Opened</th>
-                  <th className="px-2 py-1.5">Status</th>
+                  <th scope="col" className="px-2 py-1.5">Row</th>
+                  <th scope="col" className="px-2 py-1.5">Symbol</th>
+                  <th scope="col" className="px-2 py-1.5">Direction</th>
+                  <th scope="col" className="px-2 py-1.5">Qty</th>
+                  <th scope="col" className="px-2 py-1.5">Entry</th>
+                  <th scope="col" className="px-2 py-1.5">Exit</th>
+                  <th scope="col" className="px-2 py-1.5">Opened</th>
+                  <th scope="col" className="px-2 py-1.5">Status</th>
                 </tr>
               </thead>
               <tbody>

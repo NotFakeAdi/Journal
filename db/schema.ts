@@ -80,6 +80,26 @@ export const accessAttempts = pgTable(
   ],
 );
 
+/**
+ * Devices the owner has entered from. Each gets its own random token (only the SHA-256 is
+ * stored). A trusted device is exempt from the per-identifier lockout only; it never grants
+ * access by itself. Revoked individually, all at once, or by "sign out everywhere".
+ */
+export const trustedDevices = pgTable(
+  "trusted_devices",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    tokenHash: text("token_hash").notNull(),
+    /** Human label, e.g. "Chrome on Windows". */
+    label: text("label").notNull().default(""),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    lastUsedAt: timestamp("last_used_at", { withTimezone: true }).notNull().defaultNow(),
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+    revokedAt: timestamp("revoked_at", { withTimezone: true }),
+  },
+  (t) => [uniqueIndex("trusted_devices_token_key").on(t.tokenHash)],
+);
+
 /** trade | weekly_review | monthly_review | report */
 export type ShareResourceType = "trade" | "weekly_review" | "monthly_review" | "report";
 
@@ -104,6 +124,12 @@ export const shares = pgTable(
     /** Whether the guest sees the trade's public notes / screenshots (private notes are never shared). */
     includeNotes: boolean("include_notes").notNull().default(true),
     includeMedia: boolean("include_media").notNull().default(true),
+    /**
+     * Granular guest permissions: which categories of the shared resource the guest may see
+     * (see lib/share/permissions.ts). Empty for shares created before permissions existed:
+     * those are read through includeNotes/includeMedia.
+     */
+    permissions: jsonb("permissions").$type<Record<string, boolean>>().notNull().default({}),
     expiresAt: timestamp("expires_at", { withTimezone: true }),
     revokedAt: timestamp("revoked_at", { withTimezone: true }),
     lastAccessedAt: timestamp("last_accessed_at", { withTimezone: true }),
@@ -519,6 +545,8 @@ export const tjTrades = pgTable(
     /** Never shown publicly. */
     privateNotes: text("private_notes").notNull().default(""),
 
+    /** Soft delete: set when the owner deletes the trade; it can be restored until purged. Every read excludes it. */
+    deletedAt: timestamp("deleted_at", { withTimezone: true }),
     importBatchId: uuid("import_batch_id").references(() => tjImportBatches.id, { onDelete: "set null" }),
     externalId: text("external_id"),
     ...timestamps,

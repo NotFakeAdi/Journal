@@ -83,6 +83,9 @@ export function CommandPalette() {
   const [searching, setSearching] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
   const listboxId = useId();
+  // `AnimatedModal` (components/motion/modal-transition.tsx) doesn't return
+  // focus to whatever opened it, so that's tracked and restored here.
+  const openerRef = useRef<Element | null>(null);
 
   // Opening is triggered from elsewhere (Ctrl/Cmd+K, a nav search button) via
   // this pub/sub; the callback itself fires asynchronously from a DOM event,
@@ -91,6 +94,7 @@ export function CommandPalette() {
   useEffect(
     () =>
       subscribeCommandPaletteOpen((initialQuery) => {
+        openerRef.current = document.activeElement;
         setQuery(initialQuery ?? "");
         setActiveIndex(0);
         setSearching((initialQuery ?? "").trim().length >= 2);
@@ -134,6 +138,8 @@ export function CommandPalette() {
     setOpen(false);
     setQuery("");
     setResults([]);
+    const opener = openerRef.current;
+    if (opener instanceof HTMLElement) requestAnimationFrame(() => opener.focus());
   }
 
   function runStatic(entry: StaticEntry) {
@@ -156,14 +162,19 @@ export function CommandPalette() {
     close();
   }
 
-  // Flattened, in render order, for keyboard navigation — mirrors what's actually rendered below.
-  const flatOptions = useMemo(() => {
-    const opts: { id: string; onSelect: () => void }[] = filteredStatic.map((e) => ({ id: e.id, onSelect: () => runStatic(e) }));
+  // Flattened, in render order, for keyboard navigation — mirrors what's
+  // actually rendered below. Holds data only (no closures): `runStatic`/
+  // `runResult` read `openerRef` (via `close`), and a ref must only be read
+  // from an event handler, not from inside a useMemo factory that runs
+  // during render — so the Enter-key handler below resolves and calls them
+  // itself, instead of invoking an `onSelect` built here.
+  type FlatOption = { id: string; kind: "static"; entry: StaticEntry } | { id: string; kind: "result"; result: SearchResult };
+  const flatOptions = useMemo<FlatOption[]>(() => {
+    const opts: FlatOption[] = filteredStatic.map((e) => ({ id: e.id, kind: "static", entry: e }));
     for (const [, items] of resultGroups) {
-      for (const r of items) opts.push({ id: `result:${r.type}:${r.id}`, onSelect: () => runResult(r) });
+      for (const r of items) opts.push({ id: `result:${r.type}:${r.id}`, kind: "result", result: r });
     }
     return opts;
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [filteredStatic, resultGroups]);
 
   // Clamp at render time (not via an effect): `activeIndex` itself only ever
@@ -187,6 +198,7 @@ export function CommandPalette() {
           aria-controls={listboxId}
           aria-autocomplete="list"
           aria-activedescendant={flatOptions[activeIndex]?.id}
+          aria-labelledby={`${listboxId}-label`}
           value={query}
           onChange={(e) => {
             setQuery(e.target.value);
@@ -203,7 +215,9 @@ export function CommandPalette() {
               setActiveIndex((i) => Math.max(0, i - 1));
             } else if (e.key === "Enter") {
               e.preventDefault();
-              flatOptions[activeIndex]?.onSelect();
+              const opt = flatOptions[activeIndex];
+              if (opt?.kind === "static") runStatic(opt.entry);
+              else if (opt?.kind === "result") runResult(opt.result);
             } else if (e.key === "Escape") {
               close();
             }
@@ -214,7 +228,11 @@ export function CommandPalette() {
       </div>
 
       <ul id={listboxId} role="listbox" aria-label="Command palette results" className="max-h-[60vh] overflow-y-auto p-2">
-        {flatOptions.length === 0 ? <li className="px-3 py-8 text-center text-sm text-muted">No matches.</li> : null}
+        {flatOptions.length === 0 ? (
+          <li role="presentation" className="px-3 py-8 text-center text-sm text-muted">
+            No matches.
+          </li>
+        ) : null}
 
         {groupBy(filteredStatic, (e) => e.group).map(([group, entries]) => (
           <li key={group} role="presentation">

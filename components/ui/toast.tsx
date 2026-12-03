@@ -20,7 +20,10 @@ export function ToastProvider({ children }: { children: ReactNode }) {
   return (
     <ToastContext.Provider value={api}>
       {children}
-      <div aria-live="polite" className="pointer-events-none fixed bottom-4 right-4 z-[100] flex w-[min(24rem,calc(100%-2rem))] flex-col gap-2">
+      {/* No aria-live here: each toast below already carries role="alert"/"status",
+          which is itself an implicit live region. Live-region-inside-live-region
+          double-announces the same text in some screen readers. */}
+      <div className="pointer-events-none fixed bottom-4 right-4 z-[100] flex w-[min(24rem,calc(100%-2rem))] flex-col gap-2">
         <AnimatePresence initial={false}>
           {toasts.map((t) => (
             <motion.div

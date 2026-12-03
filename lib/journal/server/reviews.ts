@@ -1,5 +1,5 @@
 import "server-only";
-import { and, desc, eq, inArray, type SQL } from "drizzle-orm";
+import { and, desc, eq, inArray, isNull, type SQL } from "drizzle-orm";
 import { db, schema } from "@/db";
 import { MONTHLY_REFLECTION_SECTIONS, WEEKLY_REFLECTION_SECTIONS, type AssetClass, type ReviewKind, type ReviewScope } from "../constants";
 import {
@@ -201,9 +201,12 @@ async function loadReviewTrades(scope: ReviewScope, from: string, to: string): P
     .select({ id: schema.tjTrades.id, executionRating: schema.tjTrades.executionRating, disciplineRating: schema.tjTrades.disciplineRating })
     .from(schema.tjTrades)
     .where(
-      inArray(
-        schema.tjTrades.id,
-        facts.map((f) => f.id),
+      and(
+        isNull(schema.tjTrades.deletedAt),
+        inArray(
+          schema.tjTrades.id,
+          facts.map((f) => f.id),
+        ),
       ),
     );
   const byId = new Map(ratings.map((r) => [r.id, r]));

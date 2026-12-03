@@ -1,16 +1,28 @@
+import type { ReactNode } from "react";
+import { CountUp } from "@/components/motion";
 import { formatMoney, formatNumber } from "@/components/ui/format";
 import type { GroupRow, Summary } from "@/lib/journal/calc/metrics";
 
 /** Shared read-only display blocks for the trading-journal analytics/dashboard/review pages. */
 
+/** A count that animates to its exact value once on mount and never replays on a same-value refresh (see components/motion/count-up.tsx). */
+function countMoney(value: number, currency: string) {
+  return <CountUp value={value} format={(n) => `${formatMoney(n)} ${currency}`} />;
+}
+function countPercent(value: number | null) {
+  // `value` is already rounded to 2dp upstream (lib/journal/calc/metrics.ts); rounding the
+  // animated frames the same way means the completion frame prints identically to before.
+  return value === null ? "—" : <CountUp value={value} format={(n) => `${Math.round(n * 100) / 100}%`} />;
+}
+
 export function CoreStatsGrid({ summary, currency }: { summary: Summary; currency: string }) {
-  const tiles: { label: string; value: string }[] = [
-    { label: "Trades", value: formatNumber(summary.trades) },
-    { label: "Net P&L", value: `${formatMoney(summary.net)} ${currency}` },
-    { label: "Gross profit", value: `${formatMoney(summary.grossProfit)} ${currency}` },
-    { label: "Gross loss", value: `${formatMoney(summary.grossLoss)} ${currency}` },
-    { label: "Win rate", value: summary.winRate === null ? "—" : `${summary.winRate}%` },
-    { label: "Loss rate", value: summary.lossRate === null ? "—" : `${summary.lossRate}%` },
+  const tiles: { label: string; value: ReactNode }[] = [
+    { label: "Trades", value: <CountUp value={summary.trades} format={formatNumber} /> },
+    { label: "Net P&L", value: countMoney(summary.net, currency) },
+    { label: "Gross profit", value: countMoney(summary.grossProfit, currency) },
+    { label: "Gross loss", value: countMoney(summary.grossLoss, currency) },
+    { label: "Win rate", value: countPercent(summary.winRate) },
+    { label: "Loss rate", value: countPercent(summary.lossRate) },
     { label: "Breakeven rate", value: summary.breakevenRate === null ? "—" : `${summary.breakevenRate}%` },
     { label: "Profit factor", value: summary.profitFactor === null ? "—" : String(summary.profitFactor) },
     { label: "Expectancy", value: summary.expectancy === null ? "—" : `${summary.expectancy} ${currency}` },

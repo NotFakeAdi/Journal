@@ -272,7 +272,13 @@ export function TagInput({
             if (draft.trim() && !commitDraft()) setAttempted(true);
             onBlur?.();
           }}
-          className="h-7 min-w-[8ch] flex-1 border-0 bg-transparent px-1 text-sm text-ink shadow-none! outline-none placeholder:text-muted/70"
+          // No unconditional `outline-none`: that killed the keyboard focus
+          // ring entirely (the wrapping box's `focus-within:border-ink` is a
+          // colour change only, not a substitute). `shadow-none!` still
+          // overrides the global `input[aria-invalid="true"]` box-shadow
+          // (globals.css) — the wrapping box already draws that state, and
+          // this borderless 28px-tall input would show a stray shadow line.
+          className="h-7 min-w-[8ch] flex-1 border-0 bg-transparent px-1 text-sm text-ink shadow-none! placeholder:text-muted/70"
         />
       </div>
 
@@ -297,7 +303,7 @@ export function TagInput({
       ) : null}
 
       {issue ? (
-        <div id={messageId} className="mt-1 text-[0.8125rem]">
+        <div id={messageId} role={issue.severity === "warning" ? "status" : "alert"} className="mt-1 text-[0.8125rem]">
           <IssueText
             issue={issue}
             onApply={(fix) => {

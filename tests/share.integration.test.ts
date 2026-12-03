@@ -192,8 +192,8 @@ describe.skipIf(!TEST_URL)("guest shares (Postgres)", () => {
     if (view?.kind !== "trade") return;
     expect(view.trade.netPnl).toBe(150);
     expect(view.trade.executionRating).toBe(4);
-    expect(view.notes?.notes).toBe(PUBLIC_NOTE);
-    expect(view.media.map((m) => m.url)).toEqual([`/s/${created.publicId}/media/${mediaX}`]);
+    expect(view.trade.notes).toBe(PUBLIC_NOTE);
+    expect((view.media ?? []).map((m) => m.url)).toEqual([`/s/${created.publicId}/media/${mediaX}`]);
     const [row] = await dbmod.db().select().from(dbmod.schema.shares).where(orm.eq(dbmod.schema.shares.id, created.id));
     expect(row.accessCount).toBe(1);
     expect(row.lastAccessedAt).not.toBeNull();
@@ -280,8 +280,9 @@ describe.skipIf(!TEST_URL)("guest shares (Postgres)", () => {
     expect(await proj.shareMediaRow(guest, mediaX)).toBeNull();
     const view = await proj.loadShareView(guest);
     if (view?.kind !== "trade") throw new Error("expected a trade view");
-    expect(view.media).toEqual([]);
-    expect(view.notes).toBeNull();
+    expect(view.media).toBeUndefined();
+    expect(view.trade.notes).toBeUndefined();
+    expect(view.trade.lesson).toBeUndefined();
     expect(JSON.stringify(view)).not.toContain(PUBLIC_NOTE);
   });
 
@@ -303,7 +304,7 @@ describe.skipIf(!TEST_URL)("guest shares (Postgres)", () => {
     expect(report?.kind).toBe("report");
     if (report?.kind === "report") {
       expect(report.report.trades).toBeGreaterThanOrEqual(2);
-      expect(report.curves.every((c) => c.points.every((p) => !/[0-9a-f]{8}-/.test(p.tradeId)))).toBe(true);
+      expect((report.curves ?? []).every((c) => c.points.every((p) => !/[0-9a-f]{8}-/.test(p.tradeId)))).toBe(true);
     }
   });
 

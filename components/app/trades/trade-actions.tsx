@@ -1,18 +1,19 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { useState, useTransition } from "react";
-import { deleteTradeAction, duplicateTradeAction } from "@/lib/journal/actions/trades";
+import { useTransition } from "react";
+import { duplicateTradeAction } from "@/lib/journal/actions/trades";
 import { LinkButton } from "@/components/ui/link-button";
 import { useToast } from "@/components/ui/toast";
-import { Button, ConfirmDialog } from "@/components/ui/ui";
+import { Button } from "@/components/ui/ui";
+import { useDeleteTradeWithUndo } from "./undo-delete";
 
 /** Edit · Duplicate · Compare · Delete for a trade's read view. */
 export function TradeActions({ id, assetClass }: { id: string; assetClass: "forex" | "crypto" }) {
   const router = useRouter();
   const toast = useToast();
   const [pending, start] = useTransition();
-  const [confirm, setConfirm] = useState(false);
+  const deleteWithUndo = useDeleteTradeWithUndo();
 
   return (
     <div className="flex flex-wrap items-center gap-2">
@@ -40,30 +41,23 @@ export function TradeActions({ id, assetClass }: { id: string; assetClass: "fore
       <LinkButton size="sm" variant="ghost" href={`/compare?a=${id}`}>
         Compare
       </LinkButton>
-      <Button size="sm" variant="ghost" className="text-danger" onClick={() => setConfirm(true)}>
-        Delete
-      </Button>
-      <ConfirmDialog
-        open={confirm}
-        onClose={() => setConfirm(false)}
-        onConfirm={() =>
+      <Button
+        size="sm"
+        variant="ghost"
+        className="text-danger"
+        loading={pending}
+        onClick={() =>
+          // Soft delete: back to /trades, where the Undo bar offers to bring it back.
           start(async () => {
-            const res = await deleteTradeAction(id);
-            setConfirm(false);
-            if (!res.ok) {
-              toast.show(res.error, "error");
-              return;
+            if (await deleteWithUndo(id, "this trade")) {
+              router.push("/trades");
+              router.refresh();
             }
-            toast.show("Trade deleted", "success");
-            router.push("/trades");
-            router.refresh();
           })
         }
-        title="Delete this trade?"
-        description="Its fills, screenshot links and tags go with it. This cannot be undone."
-        confirmLabel="Delete trade"
-        loading={pending}
-      />
+      >
+        Delete
+      </Button>
     </div>
   );
 }

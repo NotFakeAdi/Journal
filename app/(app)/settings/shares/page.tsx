@@ -16,7 +16,7 @@ export default function SharesSettingsPage() {
       <PageHeader
         eyebrow="Settings"
         title="Shares"
-        description="Read-only links to one trade, review or report. Each has its own access code; guests see nothing else."
+        description="Read-only links to one trade, review or report. Each has its own access code and shows only the categories you tick; guests see nothing else."
       />
       <Suspense fallback={<Bone className="h-96 w-full" aria-hidden />}>
         <Content />
@@ -31,11 +31,9 @@ async function Content() {
   return (
     <div className="space-y-12">
       <Section title="New share">
-        <div className="max-w-2xl">
-          <ShareCreateForm options={options} />
-        </div>
+        <ShareCreateForm options={options} />
       </Section>
-      <Section title="All shares" description="Opened = successful code entries. Revoking ends every guest session at once.">
+      <Section title="All shares" description="Opened = successful code entries. Changing what a share shows applies on the guest's next page load. Revoking ends every guest session at once.">
         <ShareList shares={shares} />
       </Section>
     </div>

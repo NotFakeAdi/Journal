@@ -85,15 +85,15 @@ async function Accounts({ searchParams }: { searchParams: PageProps<"/accounts">
           <table className="w-full min-w-[1000px] border-collapse text-left text-sm">
             <thead>
               <tr className="border-y border-ink">
-                <th className="label py-2.5 pr-4 font-semibold">Account</th>
-                <th className="label py-2.5 pr-4 font-semibold">Status</th>
-                <th className="label py-2.5 pr-4 font-semibold">Phase</th>
-                <th className="label py-2.5 pr-4 text-right font-semibold">Starting</th>
-                <th className="label py-2.5 pr-4 text-right font-semibold">Recorded</th>
-                <th className="label py-2.5 pr-4 text-right font-semibold">Closed P&L</th>
-                <th className="label py-2.5 pr-4 text-right font-semibold">Trades</th>
-                <th className="label py-2.5 pr-4 text-right font-semibold">Win rate</th>
-                <th className="label py-2.5 pr-4 text-right font-semibold">Profit factor</th>
+                <th scope="col" className="label py-2.5 pr-4 font-semibold">Account</th>
+                <th scope="col" className="label py-2.5 pr-4 font-semibold">Status</th>
+                <th scope="col" className="label py-2.5 pr-4 font-semibold">Phase</th>
+                <th scope="col" className="label py-2.5 pr-4 text-right font-semibold">Starting</th>
+                <th scope="col" className="label py-2.5 pr-4 text-right font-semibold">Recorded</th>
+                <th scope="col" className="label py-2.5 pr-4 text-right font-semibold">Closed P&L</th>
+                <th scope="col" className="label py-2.5 pr-4 text-right font-semibold">Trades</th>
+                <th scope="col" className="label py-2.5 pr-4 text-right font-semibold">Win rate</th>
+                <th scope="col" className="label py-2.5 pr-4 text-right font-semibold">Profit factor</th>
               </tr>
             </thead>
             <tbody>

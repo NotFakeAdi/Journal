@@ -5,13 +5,13 @@ import { z } from "zod";
 import { db, schema } from "@/db";
 import { requireOwner } from "@/lib/auth/dal";
 import { ASSET_CLASSES } from "../constants";
-import { findDuplicateIndices } from "../import/duplicates";
+import { duplicateKey, findDuplicateIndices } from "../import/duplicates";
 import { parseCsv } from "../import/csv";
 import { mapRows, type ColumnMapping, type ParsedTradeRow } from "../import/mapping";
 import { DATE_FORMATS, IMPORT_PRESETS, type DateFormat, type ImportPresetId } from "../import/presets";
 import { resolveForexSymbol } from "../import/symbols";
 import { type ActionResult, failure, invalidateJournal, logJournal } from "../server/common";
-import { commitImportBatch, loadExistingDupKeys, rollbackImportBatch } from "../server/import";
+import { commitImportBatch, deletedDuplicateMessage, loadDeletedDupKeys, loadExistingDupKeys, rollbackImportBatch } from "../server/import";
 
 const MAX_CSV_CHARS = 2 * 1024 * 1024;
 const presetIds = IMPORT_PRESETS.map((p) => p.id) as [string, ...string[]];
@@ -77,20 +77,28 @@ export async function previewImportAction(input: z.input<typeof wizardInput>): P
     await requireOwner();
     const data = wizardInput.parse(input);
     const mapped = await mapOf(data);
-    const existingKeys = await loadExistingDupKeys(data.accountId);
-    const dupIndices = findDuplicateIndices(
-      mapped.parsed.map((p) => ({ accountId: data.accountId, externalId: p.externalId, openedAt: (p.openedAt as Date).toISOString(), entryPrice: p.entryPrice as number, quantity: p.quantity as number })),
-      existingKeys,
-    );
+    const [existingKeys, deletedKeys] = await Promise.all([loadExistingDupKeys(data.accountId), loadDeletedDupKeys(data.accountId)]);
+    const candidates = mapped.parsed.map((p) => ({ accountId: data.accountId, externalId: p.externalId, openedAt: (p.openedAt as Date).toISOString(), entryPrice: p.entryPrice as number, quantity: p.quantity as number }));
+    const dupIndices = findDuplicateIndices(candidates, existingKeys);
+    // Rows matching a trade in Recently deleted are shown as errors here, exactly as the commit will report them.
+    const deletedErrors: { row: number; message: string }[] = [];
+    const deletedIndices = new Set<number>();
+    candidates.forEach((c, i) => {
+      const label = deletedKeys.get(duplicateKey(c));
+      if (label) {
+        deletedIndices.add(i);
+        deletedErrors.push({ row: mapped.parsed[i].row, message: deletedDuplicateMessage(label) });
+      }
+    });
     return {
       ok: true,
       data: {
         headers: mapped.headers,
         totalRows: mapped.totalRows,
-        parsed: mapped.parsed.map((p, i) => ({ ...p, duplicate: dupIndices.has(i) })),
-        errors: mapped.errors,
+        parsed: mapped.parsed.map((p, i) => ({ ...p, duplicate: dupIndices.has(i) && !deletedIndices.has(i) })),
+        errors: [...mapped.errors, ...deletedErrors],
         skipped: mapped.skipped,
-        duplicateCount: dupIndices.size,
+        duplicateCount: [...dupIndices].filter((i) => !deletedIndices.has(i)).length,
       },
     };
   } catch (err) {

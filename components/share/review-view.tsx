@@ -1,15 +1,14 @@
-import { ReviewReportView } from "@/components/reviews/review-report";
 import { REPORT_SCOPE_LABELS, type ShareView } from "@/lib/share/types";
 import { GuestSection } from "./report-figures";
+import { SharedReviewFigures } from "./review-figures";
 
 type ReviewView = Extract<ShareView, { kind: "review" }>;
 
 /**
- * Read-only shared review: the owner's own review report (recomputed from
- * trades on every view, same provisional/ended status), followed by the
- * written reflection. Rendered with `print` so trade references are plain
- * text, never links into the owner app; the projection already removed
- * trade ids and slugs.
+ * Read-only shared review: the owner's review report (recomputed from trades
+ * on every view, same provisional/ended status) and the written reflection,
+ * each limited to the categories the share grants. No links into the owner
+ * app; the projection never carries trade ids or slugs.
  */
 export function SharedReviewView({ view }: { view: ReviewView }) {
   const { report } = view;
@@ -35,7 +34,7 @@ export function SharedReviewView({ view }: { view: ReviewView }) {
       </header>
 
       <div className="mt-10">
-        <ReviewReportView report={report} print />
+        <SharedReviewFigures report={report} />
       </div>
 
       <GuestSection title="Reflection">
@@ -49,7 +48,7 @@ export function SharedReviewView({ view }: { view: ReviewView }) {
             ))}
           </div>
         ) : (
-          <p className="text-sm text-muted">No written reflection for this period.</p>
+          <p className="text-sm text-muted">No written reflection is shared for this period.</p>
         )}
       </GuestSection>
     </article>

@@ -1,10 +1,10 @@
 import "server-only";
 import { eq } from "drizzle-orm";
 import { db, schema } from "@/db";
-import { sha256Hex } from "./crypto";
 import { fromEnvHash, getDummyHash, hashAccessCode, isScryptHash, validateAccessCode, verifyAccessCode } from "./password";
 import { beginPasswordAttempt, completeSignIn, releaseAttempt } from "./rate-limit";
-import { invalidateOtherSessions } from "./session";
+import { findTrustedDevice, issueTrustedDevice, revokeAllTrustedDevices } from "./device";
+import { createOwnerSession, invalidateOtherSessions } from "./session";
 
 /**
  * The owner's access code. Possession of the code is the identity; there is
@@ -16,7 +16,7 @@ import { invalidateOtherSessions } from "./session";
  *     or changed from Settings → Access).
  * With neither, nobody can enter: the first code is never set from the web.
  *
- * Every function here takes plain values (network hash, trusted-device flag)
+ * Every function here takes plain values (network hash, device token)
  * so it can be tested without a request; the Server Actions in ./actions.ts
  * read cookies/headers and stay thin.
  */
@@ -57,20 +57,6 @@ export async function ownerCodeSource(): Promise<CodeSource> {
   return hash ? source : "none";
 }
 
-/**
- * A short, non-reversible fingerprint of the current hash. Trusted-device
- * cookies are bound to it, so changing the code also retires every device
- * that was trusted under the old one.
- */
-export function codeFingerprint(hash: string): string {
-  return sha256Hex(`owner-code:${hash}`).slice(0, 24);
-}
-
-export async function ownerDeviceIdentifier(): Promise<string | null> {
-  const { hash } = await loadOwnerCodeHash();
-  return hash ? `${OWNER_IDENTIFIER}:${codeFingerprint(hash)}` : null;
-}
-
 /** Stores a new hash in app_secrets (used by the CLI and by Settings → Access). */
 export async function storeOwnerCodeHash(hash: string): Promise<void> {
   if (!isScryptHash(hash)) throw new Error("Not a scrypt hash");
@@ -109,13 +95,45 @@ export async function completeOwnerEntry(attemptId: string): Promise<void> {
   await completeSignIn(attemptId, OWNER_IDENTIFIER);
 }
 
+export type EntryResult =
+  | {
+      ok: true;
+      session: { token: string; sessionId: string; expiresAt: Date };
+      /** The device token for the cookie: the existing one if it was trusted, otherwise a new one. */
+      device: { token: string; id: string; expiresAt: Date; issued: boolean };
+    }
+  | { ok: false; reason: "invalid" | "rate_limited" | "not_configured"; deviceTrusted: boolean };
+
+/**
+ * A full owner entry, without a request: the device token (if any) is looked
+ * up first, and only lifts the per-identifier lockout. The code is always
+ * required. On success it opens a session and makes sure this browser is a
+ * trusted device (a new random token unless it already holds a valid one).
+ * The Server Action only reads and writes cookies around it.
+ */
+export async function enterOwner(input: { code: string; ipHash: string; userAgent?: string | null; deviceToken?: string | null }): Promise<EntryResult> {
+  const device = await findTrustedDevice(input.deviceToken);
+  const result = await verifyOwnerCode({ code: input.code, ipHash: input.ipHash, trustedDevice: device !== null });
+  if (!result.ok) return { ok: false, reason: result.reason, deviceTrusted: device !== null };
+
+  await completeOwnerEntry(result.attemptId);
+  const session = await createOwnerSession({ userAgent: input.userAgent, ipHash: input.ipHash });
+  const trusted =
+    device && input.deviceToken
+      ? { token: input.deviceToken, id: device.id, expiresAt: device.expiresAt, issued: false }
+      : { ...(await issueTrustedDevice({ userAgent: input.userAgent })), issued: true };
+  return { ok: true, session, device: trusted };
+}
+
 export type ChangeCodeResult =
-  | { ok: true; signedOut: number }
+  | { ok: true; signedOut: number; devicesRevoked: number }
   | { ok: false; reason: "env" | "not_configured" | "invalid" | "rate_limited" | "weak" | "mismatch" | "same"; message?: string };
 
 /**
  * Changes the code stored in the database. Requires the current code
- * (rate limited like the entrance), then signs out every other session.
+ * (rate limited like the entrance), then signs out every other session and
+ * revokes every trusted device (this one included; it is trusted again at
+ * its next entry).
  * When the hash comes from OWNER_ACCESS_CODE_HASH it refuses: the variable
  * must be changed instead.
  */
@@ -144,5 +162,6 @@ export async function changeOwnerCode(input: {
 
   await storeOwnerCodeHash(await hashAccessCode(input.newCode));
   const signedOut = await invalidateOtherSessions(input.keepSessionId);
-  return { ok: true, signedOut };
+  const devicesRevoked = await revokeAllTrustedDevices();
+  return { ok: true, signedOut, devicesRevoked };
 }

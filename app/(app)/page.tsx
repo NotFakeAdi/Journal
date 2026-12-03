@@ -357,14 +357,14 @@ function OpenPositionsTable({ positions }: { positions: OpenPosition[] }) {
       <table className="w-full min-w-[44rem] border-collapse text-sm">
         <thead>
           <tr className="border-b border-rule text-left">
-            <th className="label py-2 pr-3 font-normal text-muted">Instrument</th>
-            <th className="label py-2 pr-3 font-normal text-muted">Side</th>
-            <th className="label py-2 pr-3 text-right font-normal text-muted">Size</th>
-            <th className="label py-2 pr-3 text-right font-normal text-muted">Value</th>
-            <th className="label py-2 pr-3 text-right font-normal text-muted">Entry</th>
-            <th className="label py-2 pr-3 text-right font-normal text-muted">Stop / target</th>
-            <th className="label py-2 pr-3 text-right font-normal text-muted">Risk</th>
-            <th className="label py-2 font-normal text-muted">Account</th>
+            <th scope="col" className="label py-2 pr-3 font-normal text-muted">Instrument</th>
+            <th scope="col" className="label py-2 pr-3 font-normal text-muted">Side</th>
+            <th scope="col" className="label py-2 pr-3 text-right font-normal text-muted">Size</th>
+            <th scope="col" className="label py-2 pr-3 text-right font-normal text-muted">Value</th>
+            <th scope="col" className="label py-2 pr-3 text-right font-normal text-muted">Entry</th>
+            <th scope="col" className="label py-2 pr-3 text-right font-normal text-muted">Stop / target</th>
+            <th scope="col" className="label py-2 pr-3 text-right font-normal text-muted">Risk</th>
+            <th scope="col" className="label py-2 font-normal text-muted">Account</th>
           </tr>
         </thead>
         <tbody>

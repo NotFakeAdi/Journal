@@ -12,7 +12,8 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useId, useRef, useState, useSyncExternalStore, useTransition, type ReactNode } from "react";
-import { createCryptoTradeAction, createForexTradeAction, deleteTradeAction, duplicateTradeAction, updateCryptoTradeAction, updateForexTradeAction } from "@/lib/journal/actions/trades";
+import { createCryptoTradeAction, createForexTradeAction, duplicateTradeAction, updateCryptoTradeAction, updateForexTradeAction } from "@/lib/journal/actions/trades";
+import { useDeleteTradeWithUndo } from "./undo-delete";
 import { createMistakeTagAction } from "@/lib/journal/actions/tags";
 import { createCryptoInstrumentAction } from "@/lib/journal/actions/instruments";
 import { calculateCrypto, feeFromRate, guessCryptoPair, resolveCryptoFees, type CryptoSpec } from "@/lib/journal/calc/crypto";
@@ -66,7 +67,7 @@ import { TradeMediaEditor } from "@/components/app/media/trade-media-editor";
 import { ErrorSummary, IssueText, useLiveIssues } from "@/components/ui/field-issues";
 import { TagInput } from "@/components/ui/tag-input";
 import { useToast } from "@/components/ui/toast";
-import { Button, ConfirmDialog, cx, Field, Input, Notice, Select, Textarea } from "@/components/ui/ui";
+import { Button, cx, Field, Input, Notice, Select, Textarea } from "@/components/ui/ui";
 import { CONFLUENCE_SUGGESTIONS, isoToLocalInput, localInputToIso, type FillRow, type TradeFormInitial } from "./trade-form-types";
 
 export type { FillRow, TradeFormInitial, TradeMediaRow } from "./trade-form-types";
@@ -205,7 +206,7 @@ export function TradeForm({
   const [serverIssues, setServerIssues] = useState<TradeIssues>({});
   const [saving, startSaving] = useTransition();
   const [busy, startBusy] = useTransition();
-  const [confirmDelete, setConfirmDelete] = useState(false);
+  const deleteWithUndo = useDeleteTradeWithUndo();
   const [dirty, setDirty] = useState(false);
 
   const [serverError, setServerError] = useState<string | null>(null);
@@ -1557,7 +1558,21 @@ export function TradeForm({
               >
                 Duplicate
               </Button>
-              <Button variant="ghost" className="text-danger" onClick={() => setConfirmDelete(true)}>
+              <Button
+                variant="ghost"
+                className="text-danger"
+                loading={busy}
+                onClick={() =>
+                  startBusy(async () => {
+                    // Moves it to Recently deleted; the trades list shows an Undo bar.
+                    const ok = await deleteWithUndo(initial.id!, "this trade");
+                    if (!ok) return;
+                    setDirty(false);
+                    router.push("/trades");
+                    router.refresh();
+                  })
+                }
+              >
                 Delete trade
               </Button>
             </div>
@@ -1565,28 +1580,6 @@ export function TradeForm({
         </aside>
       </div>
 
-      <ConfirmDialog
-        open={confirmDelete}
-        onClose={() => setConfirmDelete(false)}
-        onConfirm={() =>
-          startBusy(async () => {
-            const res = await deleteTradeAction(initial.id!);
-            setConfirmDelete(false);
-            if (!res.ok) {
-              toast.show(res.error, "error");
-              return;
-            }
-            setDirty(false);
-            toast.show("Trade deleted", "success");
-            router.push("/trades");
-            router.refresh();
-          })
-        }
-        title="Delete this trade?"
-        description="Its fills, screenshot links and tags go with it. This cannot be undone."
-        confirmLabel="Delete trade"
-        loading={busy}
-      />
     </div>
   );
 }
@@ -1760,12 +1753,12 @@ function FillsEditor({
           <table className="w-full min-w-[640px] border-collapse text-sm">
             <thead>
               <tr className="border-b border-rule-soft text-left">
-                <th className="label py-1.5">Side</th>
-                <th className="label py-1.5">Time</th>
-                <th className="label py-1.5">Price</th>
-                <th className="label py-1.5">Quantity</th>
-                <th className="label py-1.5">Fee ({currency})</th>
-                <th />
+                <th scope="col" className="label py-1.5">Side</th>
+                <th scope="col" className="label py-1.5">Time</th>
+                <th scope="col" className="label py-1.5">Price</th>
+                <th scope="col" className="label py-1.5">Quantity</th>
+                <th scope="col" className="label py-1.5">Fee ({currency})</th>
+                <th scope="col" />
               </tr>
             </thead>
             <tbody>

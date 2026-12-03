@@ -254,12 +254,17 @@ export type MediaUsage = { id: string; title: string; href: string };
 /** Where this media item is used: trade screenshots (journal images and receipts reference media by id in JSON/columns). */
 export async function mediaUsage(id: string): Promise<MediaUsage[]> {
   const tradeMedia = await db()
-    .select({ id: schema.tjTrades.id, slug: schema.tjTrades.slug, assetClass: schema.tjTrades.assetClass })
+    .select({ id: schema.tjTrades.id, slug: schema.tjTrades.slug, assetClass: schema.tjTrades.assetClass, deletedAt: schema.tjTrades.deletedAt })
     .from(schema.tjTradeMedia)
     .innerJoin(schema.tjTrades, eq(schema.tjTrades.id, schema.tjTradeMedia.tradeId))
     .where(eq(schema.tjTradeMedia.mediaId, id))
     .limit(20);
-  return tradeMedia.map((t) => ({ id: t.id, title: `Trade ${t.slug}`, href: `/${t.assetClass}/trades/${t.id}` }));
+  // A trade in Recently deleted still uses the image (it can be restored), so it counts, labelled as such.
+  return tradeMedia.map((t) =>
+    t.deletedAt
+      ? { id: t.id, title: `Trade ${t.slug} (in Recently deleted)`, href: "/trades/deleted" }
+      : { id: t.id, title: `Trade ${t.slug}`, href: `/${t.assetClass}/trades/${t.id}` },
+  );
 }
 
 export async function deleteMedia(id: string) {

@@ -17,7 +17,7 @@ export function SharedReportView({ view }: { view: ReportView }) {
         </p>
       </header>
 
-      {view.curves.map((c) => (
+      {(view.curves ?? []).map((c) => (
         <GuestSection key={c.currency} title={`Equity curve · ${c.currency}`} description="Cumulative closed-trade P&L, in trade order.">
           <EquityCurve points={c.points} currency={c.currency} title={`Cumulative closed-trade P&L in ${c.currency}`} />
         </GuestSection>

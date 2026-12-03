@@ -1,5 +1,5 @@
 import "server-only";
-import { and, asc, eq, gte, inArray, lte, sql, type SQL } from "drizzle-orm";
+import { and, asc, eq, gte, inArray, isNull, lte, sql, type SQL } from "drizzle-orm";
 import { cacheLife, cacheTag } from "next/cache";
 import { db, schema } from "@/db";
 import { TAGS } from "@/lib/cache";
@@ -71,7 +71,8 @@ export const PRIVATE_ACCOUNT = "private";
 
 export async function loadTradeFacts(filter: FactFilter = {}): Promise<JournalTradeFact[]> {
   const t = schema.tjTrades;
-  const where: SQL[] = [];
+  // Soft-deleted trades never count anywhere (analytics, dashboard, calendar, reviews, rules).
+  const where: SQL[] = [isNull(t.deletedAt)];
   if (filter.assetClass) where.push(eq(t.assetClass, filter.assetClass));
   if (filter.accountIds?.length) where.push(inArray(t.accountId, filter.accountIds));
   if (filter.phaseId) where.push(eq(t.phaseId, filter.phaseId));

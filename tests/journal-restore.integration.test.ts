@@ -1,11 +1,16 @@
 /**
- * Backup → restore round trip against a real PostgreSQL database. Runs in its
- * own throwaway database (created next to journal_test and dropped at the
- * end), because the test has to empty every journal table, which would
- * disturb other integration tests sharing journal_test.
+ * Backup → restore against a real PostgreSQL database. Runs in its own
+ * throwaway database (created next to journal_test and dropped at the end),
+ * because the test empties and replaces every journal table, which would
+ * disturb other integration tests sharing journal_test. Image bytes use the
+ * database storage driver, inside that throwaway database.
  *
- * seed → backup → empty the database (like a fresh install, seeded EURUSD
- * included) → preview → restore → identical counts and figures, ids kept.
+ * seed → backup (format 4, media manifest) → empty the database (like a fresh
+ * install, seeded EURUSD included) → preview → restore → identical counts and
+ * figures, ids kept; then restore into a non-empty journal (duplicates
+ * skipped, conflicts kept or taken, natural-key clash, replace), a forced
+ * failure that rolls back, legacy formats 2 and 1, the media manifest and the
+ * media archive round trip.
  */
 import fs from "node:fs";
 import path from "node:path";
@@ -33,6 +38,8 @@ describe.skipIf(!TEST_URL)("backup and restore round trip (Postgres)", () => {
   let forexTradeId: string;
   let cryptoTradeId: string;
   let freshEurUsdId: string;
+  let shotId: string;
+  const SHOT_BYTES = Buffer.from("RIFF....WEBPVP8 fake"); // 20 bytes, the size on its image record
 
   beforeAll(async () => {
     const { Pool } = await import("pg");
@@ -48,6 +55,7 @@ describe.skipIf(!TEST_URL)("backup and restore round trip (Postgres)", () => {
     await pool.end();
 
     process.env.DATABASE_URL = RESTORE_URL;
+    process.env.STORAGE_DRIVER = "db";
     process.env.AUTH_SECRET ||= "test-secret-test-secret-test-secret-123";
     dbmod = await import("@/db");
     exportServer = await import("@/lib/journal/server/export");
@@ -98,6 +106,9 @@ describe.skipIf(!TEST_URL)("backup and restore round trip (Postgres)", () => {
       .insert(schema.media)
       .values({ storageKey: `media/${DB_NAME}/shot.webp`, filename: "shot.webp", mimeType: "image/webp", sizeBytes: 20, width: 1600, height: 900, status: "ready" })
       .returning();
+    // Only the screenshot's file is stored; the logo has a record but no file ("metadata only").
+    shotId = shot.id;
+    await (await import("@/lib/storage")).storage().put(shot.storageKey, SHOT_BYTES, "image/webp");
     const [firm] = await db.insert(schema.tjPropFirms).values({ name: "Test Firm", slug: "test-firm", logoId: logo.id }).returning();
     await db.insert(schema.tjRuleTemplates).values({ firmId: firm.id, name: "Two-step 100k", assetClass: "forex", rules: { dailyLossPct: 5, maxLossPct: 10 } });
     const [fxAccount] = await db
@@ -268,24 +279,41 @@ describe.skipIf(!TEST_URL)("backup and restore round trip (Postgres)", () => {
     await admin.end();
   });
 
-  it("seeded every table the backup is meant to carry", () => {
+  type Doc = { format: string; version: number; tables: Record<string, Record<string, unknown>[]>; mediaManifest?: Record<string, unknown>[] };
+  const clone = () => JSON.parse(JSON.stringify(backupJson)) as Doc;
+  const counts = async () => Object.fromEntries(Object.entries(await exportServer.exportFullBackup({ includeDeleted: true })).map(([k, rows]) => [k, rows.length]));
+  const sum = (t: Partial<Record<string, number>>) => Object.values(t).reduce<number>((n, x) => n + (x ?? 0), 0);
+  const sha = async (b: Uint8Array) => (await import("node:crypto")).createHash("sha256").update(b).digest("hex");
+
+  it("seeded every table the backup is meant to carry, with a media manifest", async () => {
     for (const [table, n] of Object.entries(before)) {
       if (table === "tjSettings" || table === "tjImportBatches") expect(n, table).toBe(1);
       else expect(n, table).toBeGreaterThan(0);
     }
     expect(before.tjTrades).toBe(3);
-    expect((backupJson as { format: string; version: number }).format).toBe("journal-backup");
-    expect((backupJson as { version: number }).version).toBe(3);
+    const doc = backupJson as Doc;
+    expect(doc.format).toBe("journal-backup");
+    expect(doc.version).toBe(4);
+    const shot = doc.mediaManifest!.find((m) => m.id === shotId)!;
+    expect(shot.sha256).toBe(await sha(SHOT_BYTES));
+    expect(doc.mediaManifest!.filter((m) => m.sha256 === null)).toHaveLength(1); // the logo has no stored file
+    // Nothing secret travels in a backup.
+    expect(Object.keys(doc.tables)).not.toEqual(expect.arrayContaining(["ownerSessions"]));
+    for (const secret of ["appSecrets", "ownerSessions", "trustedDevices", "shares", "shareSessions", "accessAttempts", "activityLog", "mediaObjects"]) expect(doc.tables[secret], secret).toBeUndefined();
   });
 
-  it("previews the restore: counts, an empty journal, and the reused EURUSD row", async () => {
+  it("previews the restore into an empty journal: everything new, and the media check", async () => {
     const parsed = restore.parseBackup(backupJson);
     const preview = await restore.previewRestore(parsed);
     expect(preview.canRestore).toBe(true);
-    expect(preview.blockers).toEqual([]);
+    expect(preview.journalHasData).toBe(false);
     expect(preview.trades).toMatchObject({ forex: 2, crypto: 1 });
-    expect(preview.counts.find((c) => c.table === "tjTrades")?.rows).toBe(3);
-    expect(preview.notes.join(" ")).toMatch(/EURUSD/);
+    const trades = preview.counts.find((c) => c.table === "tjTrades")!;
+    expect(trades).toMatchObject({ rows: 3, new: 3, duplicate: 0, conflict: 0 });
+    expect(preview.media.total).toBe(2);
+    expect(preview.media.ok).toBe(1);
+    expect(preview.media.metadataOnly).toHaveLength(1);
+    expect(preview.notes.join(" ")).toMatch(/metadata only/);
   });
 
   it("restores everything in one go with identical counts, ids and figures", async () => {
@@ -326,31 +354,146 @@ describe.skipIf(!TEST_URL)("backup and restore round trip (Postgres)", () => {
     expect(settings.value).toMatchObject({ timeZone: "Europe/London" });
 
     // Net P&L per currency matches the original exactly.
-    const sum = (rows: { currency: unknown; netPnl: unknown }[]) =>
+    const net = (rows: { currency: unknown; netPnl: unknown }[]) =>
       rows.reduce<Record<string, number>>((acc, r) => ({ ...acc, [String(r.currency)]: (acc[String(r.currency)] ?? 0) + Number(r.netPnl ?? 0) }), {});
-    expect(sum(tradesAfter)).toEqual(sum(tradesBefore as { currency: unknown; netPnl: unknown }[]));
+    expect(net(tradesAfter)).toEqual(net(tradesBefore as { currency: unknown; netPnl: unknown }[]));
   });
 
-  it("refuses to restore into a journal that is no longer empty, changing nothing", async () => {
+  it("restoring the same backup into the now non-empty journal finds only duplicates and changes nothing", async () => {
     const parsed = restore.parseBackup(backupJson);
     const preview = await restore.previewRestore(parsed);
-    expect(preview.canRestore).toBe(false);
-    expect(preview.blockers[0]).toMatch(/already holds/);
-    await expect(restore.restoreBackup(parsed)).rejects.toThrow(/Nothing was restored/);
-    const after = await exportServer.exportFullBackup();
-    expect(after.tjTrades.length).toBe(3);
+    expect(preview.journalHasData).toBe(true);
+    for (const c of preview.counts) expect(c.new, c.table).toBe(0);
+    expect(preview.counts.find((c) => c.table === "tjTrades")).toMatchObject({ duplicate: 3, conflict: 0 });
+    const beforeCounts = await counts();
+    const result = await restore.restoreBackup(parsed);
+    expect(sum(result.inserted)).toBe(0);
+    expect(sum(result.updated)).toBe(0);
+    expect(result.skippedDuplicates.tjTrades).toBe(3);
+    expect(await counts()).toEqual(beforeCounts);
   });
 
-  it("restores an older backup (format 2) that has no entry-model lists, confluences or typed size", async () => {
+  it("keeps my version of a conflicting trade by default, and takes the backup's when chosen", async () => {
     const { schema } = dbmod;
     const db = dbmod.db();
-    const old = JSON.parse(JSON.stringify(backupJson)) as { version: number; tables: Record<string, Record<string, unknown>[]> };
+    const { eq } = await import("drizzle-orm");
+    // Edit the trade here and drop one of its fills.
+    await db.update(schema.tjTrades).set({ thesis: "Edited here" }).where(eq(schema.tjTrades.id, forexTradeId));
+    const [fill] = await db.select().from(schema.tjTradeExecutions).where(eq(schema.tjTradeExecutions.tradeId, forexTradeId));
+    await db.delete(schema.tjTradeExecutions).where(eq(schema.tjTradeExecutions.id, fill.id));
+    // The backup also carries a tag this journal doesn't have.
+    const doc = clone();
+    const newTagId = crypto.randomUUID();
+    doc.tables.tjTags.push({ id: newTagId, kind: "mistake", name: "Chased entry", slug: "chased-entry", description: "", active: true });
+
+    const parsed = restore.parseBackup(doc);
+    const preview = await restore.previewRestore(parsed);
+    const key = `tjTrades:${forexTradeId}`;
+    expect(preview.conflicts.map((c) => c.key)).toContain(key);
+    expect(preview.conflicts.find((c) => c.key === key)?.reason).toMatch(/same id, different content/);
+    expect(preview.counts.find((c) => c.table === "tjTags")).toMatchObject({ new: 1 });
+
+    // Default ("add"): new records added, my version kept.
+    const kept = await restore.restoreBackup(parsed);
+    expect(kept.inserted.tjTags).toBe(1);
+    expect(kept.keptMine.tjTrades).toBe(1);
+    const [mine] = await db.select().from(schema.tjTrades).where(eq(schema.tjTrades.id, forexTradeId));
+    expect(mine.thesis).toBe("Edited here");
+    expect(await db.select().from(schema.tjTradeExecutions).where(eq(schema.tjTradeExecutions.tradeId, forexTradeId))).toHaveLength(1);
+
+    // Resolve: the backup's version for this conflict (bulk stays "mine").
+    const taken = await restore.restoreBackup(restore.parseBackup(doc), { mode: "resolve", bulk: "mine", resolutions: { [key]: "theirs" } });
+    expect(taken.updated.tjTrades).toBe(1);
+    expect(taken.inserted.tjTradeExecutions).toBe(2); // the trade's details and links are replaced by the backup's
+    const [theirs] = await db.select().from(schema.tjTrades).where(eq(schema.tjTrades.id, forexTradeId));
+    expect(theirs.thesis).toBe(tradesBefore.find((t) => t.id === forexTradeId)!.thesis);
+    expect(await db.select().from(schema.tjTradeExecutions).where(eq(schema.tjTradeExecutions.tradeId, forexTradeId))).toHaveLength(2);
+    expect(await db.select().from(schema.tjTradeMedia).where(eq(schema.tjTradeMedia.tradeId, forexTradeId))).toHaveLength(1);
+    expect(theirs.netPnl).toBe(tradesBefore.find((t) => t.id === forexTradeId)!.netPnl);
+  });
+
+  it("reports a natural-key clash (same account and external id, different id) and resolves it in bulk", async () => {
+    const { schema } = dbmod;
+    const db = dbmod.db();
+    const { eq } = await import("drizzle-orm");
+    await db.update(schema.tjTrades).set({ thesis: "Edited again" }).where(eq(schema.tjTrades.id, forexTradeId));
+    const doc = clone();
+    const otherId = crypto.randomUUID();
+    const trade = doc.tables.tjTrades.find((t) => t.id === forexTradeId)!;
+    trade.id = otherId;
+    for (const child of ["tjForexDetails", "tjTradeExecutions", "tjTradeMedia", "tjTradeStrategies", "tjTradeTags"]) {
+      for (const r of doc.tables[child]) if (r.tradeId === forexTradeId) r.tradeId = otherId;
+    }
+    const preview = await restore.previewRestore(restore.parseBackup(doc));
+    const conflict = preview.conflicts.find((c) => c.key === `tjTrades:${otherId}`);
+    expect(conflict?.reason).toMatch(/account and external id/);
+
+    const before = await counts();
+    const result = await restore.restoreBackup(restore.parseBackup(doc), { mode: "resolve", bulk: "theirs" });
+    expect(result.updated.tjTrades).toBe(1);
+    // The existing trade took the backup's content and kept its id; no second copy appeared.
+    expect((await counts()).tjTrades).toBe(before.tjTrades);
+    const [row] = await db.select().from(schema.tjTrades).where(eq(schema.tjTrades.id, forexTradeId));
+    expect(row.thesis).toBe(trade.thesis);
+    expect(await db.select().from(schema.tjTrades).where(eq(schema.tjTrades.id, otherId))).toHaveLength(0);
+  });
+
+  it("a failure mid-restore rolls everything back and names the table, row and reason", async () => {
+    const { schema } = dbmod;
+    const db = dbmod.db();
+    const { eq } = await import("drizzle-orm");
+    const doc = clone();
+    // A new account and a new trade on it (inserted first), then a tag link to a tag that exists nowhere.
+    const accountId = crypto.randomUUID();
+    const tradeId = crypto.randomUUID();
+    doc.tables.tjAccounts.push({ ...doc.tables.tjAccounts[0], id: accountId, slug: "rollback-account", nickname: "Rollback" });
+    const src = doc.tables.tjTrades.find((t) => t.id === cryptoTradeId)!;
+    doc.tables.tjTrades.push({ ...src, id: tradeId, slug: "rollback-trade", accountId, externalId: null, importBatchId: null, phaseId: null });
+    doc.tables.tjTradeTags.push({ tradeId, tagId: crypto.randomUUID() });
+    const linkRow = doc.tables.tjTradeTags.length;
+
+    const before = await counts();
+    const err = await restore.restoreBackup(restore.parseBackup(doc)).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(restore.RestoreFailure);
+    expect((err as Error).message).toMatch(new RegExp(`Nothing was restored\\. Trade tag links row ${linkRow} `));
+    expect((err as Error).message).toMatch(/refers to a record/);
+    expect(await counts()).toEqual(before);
+    expect(await db.select().from(schema.tjAccounts).where(eq(schema.tjAccounts.id, accountId))).toHaveLength(0);
+    expect(await db.select().from(schema.tjTrades).where(eq(schema.tjTrades.id, tradeId))).toHaveLength(0);
+  });
+
+  it("replace everything needs REPLACE, then wipes the journal tables and restores the backup", async () => {
+    const { schema } = dbmod;
+    const db = dbmod.db();
+    const { eq } = await import("drizzle-orm");
+    await expect(restore.restoreBackup(restore.parseBackup(backupJson), { mode: "replace" })).rejects.toThrow(/REPLACE/);
+    const [extra] = await db.insert(schema.tjAccounts).values({ slug: "not-in-backup", nickname: "Extra", assetClass: "forex", currency: "USD", startingBalance: 1000 }).returning();
+    await db.update(schema.tjTrades).set({ thesis: "Changed before replace" }).where(eq(schema.tjTrades.id, cryptoTradeId));
+
+    const result = await restore.restoreBackup(restore.parseBackup(backupJson), { mode: "replace", confirm: "REPLACE" });
+    expect(result.wiped.tjAccounts).toBeGreaterThanOrEqual(3);
+    expect(result.inserted.tjTrades).toBe(3);
+    expect(await db.select().from(schema.tjAccounts).where(eq(schema.tjAccounts.id, extra.id))).toHaveLength(0);
+    const after = await counts();
+    for (const [table, n] of Object.entries(before)) if (table !== "tjInstruments" && table !== "media") expect(after[table], table).toBe(n);
+    const [cr] = await db.select().from(schema.tjTrades).where(eq(schema.tjTrades.id, cryptoTradeId));
+    expect(cr.thesis).toBe(tradesBefore.find((t) => t.id === cryptoTradeId)!.thesis);
+    // Image records are never wiped, so no stored file loses its record.
+    expect((await db.select().from(schema.media)).length).toBe(before.media);
+  });
+
+  it("restores an older backup (format 2) that has no entry-model lists, confluences, typed size or manifest", async () => {
+    const { schema } = dbmod;
+    const db = dbmod.db();
+    const old = clone();
     old.version = 2;
+    delete old.mediaManifest;
     for (const t of old.tables.tjTrades) {
       delete t.entryModels;
       delete t.analysisTimeframes;
       delete t.confluences;
       delete t.sizeInput;
+      delete t.deletedAt;
     }
     // Empty again (fresh install, seeded EURUSD), then restore the old file.
     for (const table of Object.values(exportServer.BACKUP_TABLES).reverse()) await db.delete(table as never);
@@ -359,8 +502,11 @@ describe.skipIf(!TEST_URL)("backup and restore round trip (Postgres)", () => {
       .values({ assetClass: "forex", symbol: "EURUSD", displayName: "Euro / US Dollar", baseAsset: "EUR", quoteCurrency: "USD", marketType: "forex", settlementCurrency: "USD", contractSize: 100_000, pipSize: 0.0001 });
     const parsed = restore.parseBackup(old);
     expect(parsed.version).toBe(2);
+    expect(parsed.mediaManifest).toBeNull();
+    expect(parsed.migrations.join(" ")).toMatch(/Format 2/);
     const result = await restore.restoreBackup(parsed);
     expect(result.inserted.tjTrades).toBe(3);
+    expect(result.media.unverified).toBe(1); // file present, no hash to check against
     const rows = await db.select().from(schema.tjTrades);
     expect(rows).toHaveLength(3);
     for (const r of rows) {
@@ -370,16 +516,84 @@ describe.skipIf(!TEST_URL)("backup and restore round trip (Postgres)", () => {
       expect(r.confluences).toEqual([]);
       expect(r.sizeInput).toBeNull();
     }
-    // Figures are restored exactly as saved.
     for (const t of tradesBefore) {
       const a = rows.find((x) => x.id === t.id)!;
       expect(a.netPnl).toEqual(t.netPnl);
       expect(a.quantity).toEqual(t.quantity);
     }
+
+    // Format 1 (no format or version field) is read too; into this journal it is all duplicates.
+    const v1 = { tables: JSON.parse(JSON.stringify(old.tables)) as Doc["tables"] };
+    const p1 = restore.parseBackup(v1);
+    expect(p1.version).toBe(1);
+    const preview = await restore.previewRestore(p1);
+    expect(preview.counts.find((c) => c.table === "tjTrades")).toMatchObject({ new: 0, duplicate: 3, conflict: 0 });
+  });
+
+  it("validates the media manifest: a changed file is reported as a hash mismatch, a missing one as metadata only", async () => {
+    const { storage } = await import("@/lib/storage");
+    const { schema } = dbmod;
+    const { eq } = await import("drizzle-orm");
+    const [shot] = await dbmod.db().select().from(schema.media).where(eq(schema.media.id, shotId));
+    await storage().put(shot.storageKey, Buffer.from("different bytes"), "image/webp");
+    const preview = await restore.previewRestore(restore.parseBackup(backupJson));
+    expect(preview.media.mismatched.map((m) => m.id)).toEqual([shotId]);
+    expect(preview.media.metadataOnly).toHaveLength(1);
+    expect(preview.notes.join(" ")).toMatch(/differ from the backup's hash/);
+
+    const bad = clone();
+    bad.mediaManifest![0].sha256 = "not-a-hash";
+    expect(() => restore.parseBackup(bad)).toThrow(/media manifest is malformed/);
+    const stray = clone();
+    stray.mediaManifest!.push({ id: crypto.randomUUID(), storageKey: "media/x.webp", mimeType: "image/webp", sizeBytes: 1, sha256: null });
+    expect(() => restore.parseBackup(stray)).toThrow(/no image record/);
+  });
+
+  it("media archive round trip: streamed out, hash-checked back in through storage, never overwriting", async () => {
+    const { storage } = await import("@/lib/storage");
+    const { schema } = dbmod;
+    const { eq } = await import("drizzle-orm");
+    const [shot] = await dbmod.db().select().from(schema.media).where(eq(schema.media.id, shotId));
+    await storage().put(shot.storageKey, SHOT_BYTES, "image/webp");
+
+    const text = await new Response(exportServer.buildMediaArchiveStream()).text();
+    const archive = JSON.parse(text) as { format: string; items: { id: string; sha256: string; base64: string }[]; missing: string[] };
+    expect(archive.format).toBe("journal-media-archive");
+    expect(archive.items.map((i) => i.id)).toEqual([shotId]);
+    expect(archive.missing).toHaveLength(1); // the logo's file was never stored
+    expect(Buffer.from(archive.items[0].base64, "base64").equals(SHOT_BYTES)).toBe(true);
+
+    // Lose the file, then restore it from the archive (read as a stream, line by line).
+    await storage().delete(shot.storageKey);
+    const stream = new Response(text).body!;
+    const result = await restore.restoreMediaArchive(restore.streamLines(stream));
+    expect(result.written).toBe(1);
+    expect(result.missingInArchive).toHaveLength(1);
+    expect((await storage().get(shot.storageKey))?.equals(SHOT_BYTES)).toBe(true);
+
+    // Again: already present. A different file at the same place is kept, not overwritten.
+    const again = await restore.restoreMediaArchive(restore.streamLines(new Response(text).body!));
+    expect(again).toMatchObject({ written: 0, alreadyPresent: 1 });
+    await storage().put(shot.storageKey, Buffer.from("newer"), "image/webp");
+    const kept = await restore.restoreMediaArchive(restore.streamLines(new Response(text).body!));
+    expect(kept.keptExisting).toEqual([shotId]);
+    expect((await storage().get(shot.storageKey))?.toString()).toBe("newer");
+
+    // Tampered bytes fail the hash check and are not written.
+    await storage().delete(shot.storageKey);
+    const tampered = text.replace(archive.items[0].base64, Buffer.from("tampered").toString("base64"));
+    const bad = await restore.restoreMediaArchive(restore.streamLines(new Response(tampered).body!));
+    expect(bad.hashMismatch).toEqual([shotId]);
+    expect(await storage().get(shot.storageKey)).toBeNull();
+
+    // An item with no image record here is reported, not written.
+    const orphan = text.replace(new RegExp(shotId, "g"), crypto.randomUUID());
+    expect((await restore.restoreMediaArchive(restore.streamLines(new Response(orphan).body!))).noRecord).toHaveLength(1);
+    await expect(restore.restoreMediaArchive(restore.streamLines(new Response('{"hello":1}').body!))).rejects.toThrow(/isn't a Journal media archive/);
   });
 
   it("rejects a backup whose trade context lists are malformed", () => {
-    const broken = JSON.parse(JSON.stringify(backupJson)) as { tables: { tjTrades: Record<string, unknown>[] } };
+    const broken = clone();
     broken.tables.tjTrades[0].confluences = "FVG";
     broken.tables.tjTrades[1].sizeInput = { unit: "lots", amount: 1 };
     expect(() => restore.parseBackup(broken)).toThrow(/confluences: must be a list of text/);
@@ -389,7 +603,7 @@ describe.skipIf(!TEST_URL)("backup and restore round trip (Postgres)", () => {
   it("rejects files that aren't a valid backup, with the reason", () => {
     expect(() => restore.parseBackup({ hello: "world" })).toThrow(/isn't a Journal backup/);
     expect(() => restore.parseBackup({ format: "journal-backup", version: 99, tables: { tjTrades: [] } })).toThrow(/newer version/);
-    const broken = JSON.parse(JSON.stringify(backupJson)) as { tables: { tjTrades: Record<string, unknown>[] } };
+    const broken = clone();
     broken.tables.tjTrades[0].netPnl = "lots";
     broken.tables.tjTrades[1].openedAt = "yesterday";
     expect(() => restore.parseBackup(broken)).toThrow(/Trades row 1, netPnl: not a valid number/);

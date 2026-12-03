@@ -23,7 +23,7 @@ echo "my passphrase" | npm run access:set -- --code-from-stdin --store
 npm run access:set -- --store --env-file=.env.production.local   # against another database
 ```
 
-- **Hash in the database (recommended).** Run `--store` once. After that, change the code under **Settings → Access**. You must type the current code, and attempts are rate limited. A change signs out every other session and retires every trusted device.
+- **Hash in the database (recommended).** Run `--store` once. After that, change the code under **Settings → Access**. You must type the current code, and attempts are rate limited. A change signs out every other session and revokes every trusted device.
 - **Hash in an environment variable.** Put the printed value in `OWNER_ACCESS_CODE_HASH` and redeploy. The printed form uses `.` as the separator (`scrypt.15.8.3.<salt>.<hash>`) because `.env` loaders expand `$`. Settings → Access then shows that the code is managed by the variable and does not offer to change it. To rotate the code, run `npm run access:set` again, replace the variable, redeploy, and use **Sign out everywhere**. Changing the variable does not end existing sessions by itself.
 
 ### Sessions
@@ -44,7 +44,18 @@ Failures are counted in Postgres over a 15-minute window. The count is reserved 
 | One network across all identifiers | 20 failures | |
 | One identifier across all networks | 50 failures | For the owner, waived on a **trusted device** |
 
-A trusted device is a browser that entered the code before. It carries the HMAC cookie `__Host-journal_device`, which is bound to a fingerprint of the current code hash. This means a stranger cannot lock the owner out by making many failed attempts. Changing the code retires all trusted devices.
+### Trusted devices (`lib/auth/device.ts`)
+
+A trusted device is a browser that entered the code before. **It grants no access by itself.** Its only effect is that the 50-failure limit across all networks is waived for it, so a stranger who keeps entering wrong codes cannot lock the owner out. The code is still required, and the per-network limits (5 and 20) still apply. `proxy.ts`, `requireOwner` and `requireOwnerPage` only look at the owner session cookie; tests prove that the device cookie alone is refused.
+
+- **Token.** After each successful entry from a browser that is not already trusted, the server issues a random 256-bit token. Every device gets its own token. Only its SHA-256 is stored in `trusted_devices`, with a label from the user agent ("Chrome on Windows"), the creation time, the last-used time and an expiry.
+- **Expiry.** 90 days, sliding: each entry from the device moves the expiry to 90 days from then (the row is written at most once an hour). Re-entering from a trusted device keeps its token and refreshes the cookie's lifetime.
+- **Cookie.** `__Host-journal_device` in production (`journal_device` in development). It is HTTP-only, `SameSite=Lax`, `Secure` in production, `Path=/`, with a max-age matching the expiry.
+- **Lookup.** A token is trusted only if its hash exists, is not revoked and has not expired. A malformed, unknown, revoked or expired token is untrusted, and the entrance clears that cookie. Cookies issued by the old deterministic HMAC scheme fail the lookup the same way, so they are cleared at the next entry and a new token is issued; nothing needs migrating.
+- **Revocation.** Settings → Access lists the active devices (label, when trusted, last used, expiry, and "This device"). You can revoke one device or all of them; sessions stay signed in.
+- **Sign out everywhere** ends every session and revokes every trusted device.
+- **Changing the code** from Settings → Access signs out every other session and revokes every trusted device, this one included. Each browser is trusted again the next time it enters the code. Rotating `OWNER_ACCESS_CODE_HASH` does not revoke devices by itself; use **Sign out everywhere** afterwards.
+- **Signing out** ends this browser's session but keeps it as a trusted device. Choose **Sign out and forget this device** to also revoke its trust.
 
 Failed entries are padded to roughly 450–530 ms. The error message is the same for any wrong code. "Not configured" does the same scrypt work as a real check.
 
@@ -110,9 +121,9 @@ Media is never public, and the storage driver does not create public URLs.
 | Threat | Mitigation |
 | --- | --- |
 | Guessing the owner code online | Per-network and overall rate limits in Postgres, padded timing, and a uniform error. Use a long passphrase. |
-| Locking the owner out | The overall limit is waived on trusted devices; per-network limits still apply. |
-| Stolen session cookie | HTTP-only, `__Host-`, Secure and SameSite=Lax. The owner can sign out sessions individually or everywhere. Changing the code ends every other session. |
-| Database leak | Only scrypt hashes of codes and SHA-256 hashes of session tokens are stored. Network addresses are stored as HMACs (AUTH_SECRET), never in the clear. |
+| Locking the owner out | The overall limit is waived on trusted devices (random per-device tokens, stored as SHA-256, revocable); per-network limits still apply and the code is always required. |
+| Stolen session or device cookie | HTTP-only, `__Host-`, Secure and SameSite=Lax. The owner can sign out sessions and revoke devices individually or everywhere. Changing the code ends every other session and revokes every device. A stolen device cookie grants nothing without the code. |
+| Database leak | Only scrypt hashes of codes and SHA-256 hashes of session and device tokens are stored. Network addresses are stored as HMACs (AUTH_SECRET), never in the clear. |
 | Guessing share links | A `publicId` has 128 random bits. Even with the link, the code is required, and attempts are rate limited per share. |
 | A guest reaching more than one resource | A session is bound to one share. Every request checks the session and the share again, and projections only read the share's own resource. Guest media must be attached to the shared trade. |
 | Leaking private fields | Explicit column allow-lists in projections. Tests assert that the serialised views contain no private notes, account references, balances or ids. |
@@ -124,4 +135,4 @@ What remains:
 - A guest who has the code can save what they see.
 - A share with no expiry stays open until it is revoked.
 - Anyone who reaches the per-share limit of 50 failures across networks can temporarily lock legitimate guests out of that share.
-- If `AUTH_SECRET` leaks, an attacker can forge trusted-device cookies and local upload signatures. They still need the code to enter.
+- If `AUTH_SECRET` leaks, an attacker can forge local upload signatures and reverse network hashes by brute force. Trusted-device tokens are random and no longer derived from it.

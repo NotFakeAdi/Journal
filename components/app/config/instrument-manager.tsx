@@ -159,13 +159,13 @@ function ForexInstrumentPanel({ instruments }: { instruments: Instrument[] }) {
           <table className="w-full min-w-[760px] border-collapse text-left text-sm">
             <thead>
               <tr className="border-b border-rule-soft">
-                <th className="label py-2">Pair</th>
-                <th className="label py-2">Lot size</th>
-                <th className="label py-2">Pip</th>
-                <th className="label py-2">Decimals</th>
-                <th className="label py-2">Commission / lot</th>
-                <th className="label py-2">Status</th>
-                <th />
+                <th scope="col" className="label py-2">Pair</th>
+                <th scope="col" className="label py-2">Lot size</th>
+                <th scope="col" className="label py-2">Pip</th>
+                <th scope="col" className="label py-2">Decimals</th>
+                <th scope="col" className="label py-2">Commission / lot</th>
+                <th scope="col" className="label py-2">Status</th>
+                <th scope="col" />
               </tr>
             </thead>
             <tbody>
@@ -543,13 +543,13 @@ function CryptoInstrumentPanel({ instruments }: { instruments: Instrument[] }) {
           <table className="w-full min-w-[800px] border-collapse text-left text-sm">
             <thead>
               <tr className="border-b border-rule-soft">
-                <th className="label py-2">Symbol</th>
-                <th className="label py-2">Market</th>
-                <th className="label py-2">Contract</th>
-                <th className="label py-2">Settles</th>
-                <th className="label py-2">Fees (mkr/tkr)</th>
-                <th className="label py-2">Status</th>
-                <th />
+                <th scope="col" className="label py-2">Symbol</th>
+                <th scope="col" className="label py-2">Market</th>
+                <th scope="col" className="label py-2">Contract</th>
+                <th scope="col" className="label py-2">Settles</th>
+                <th scope="col" className="label py-2">Fees (mkr/tkr)</th>
+                <th scope="col" className="label py-2">Status</th>
+                <th scope="col" />
               </tr>
             </thead>
             <tbody>

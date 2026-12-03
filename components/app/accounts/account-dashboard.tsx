@@ -284,11 +284,11 @@ export function AccountDashboard({ detail, templates, preparedAt }: { detail: Ac
             <table className="w-full min-w-[500px] border-collapse text-left text-sm">
               <thead>
                 <tr className="border-b border-rule-soft">
-                  <th className="label py-2 pr-4 font-semibold">Currency</th>
-                  <th className="label py-2 pr-4 text-right font-semibold">Costs</th>
-                  <th className="label py-2 pr-4 text-right font-semibold">Cash in</th>
-                  <th className="label py-2 pr-4 text-right font-semibold">Net cash flow</th>
-                  <th className="label py-2 pr-4 text-right font-semibold">ROI</th>
+                  <th scope="col" className="label py-2 pr-4 font-semibold">Currency</th>
+                  <th scope="col" className="label py-2 pr-4 text-right font-semibold">Costs</th>
+                  <th scope="col" className="label py-2 pr-4 text-right font-semibold">Cash in</th>
+                  <th scope="col" className="label py-2 pr-4 text-right font-semibold">Net cash flow</th>
+                  <th scope="col" className="label py-2 pr-4 text-right font-semibold">ROI</th>
                 </tr>
               </thead>
               <tbody>
@@ -318,11 +318,11 @@ export function AccountDashboard({ detail, templates, preparedAt }: { detail: Ac
             <table className="w-full min-w-[640px] border-collapse text-left text-sm">
               <thead>
                 <tr className="border-b border-rule-soft">
-                  <th className="label py-2 pr-4 font-semibold">Date</th>
-                  <th className="label py-2 pr-4 font-semibold">Instrument</th>
-                  <th className="label py-2 pr-4 font-semibold">Direction</th>
-                  <th className="label py-2 pr-4 text-right font-semibold">Net</th>
-                  <th className="label py-2 pr-4 text-right font-semibold">R</th>
+                  <th scope="col" className="label py-2 pr-4 font-semibold">Date</th>
+                  <th scope="col" className="label py-2 pr-4 font-semibold">Instrument</th>
+                  <th scope="col" className="label py-2 pr-4 font-semibold">Direction</th>
+                  <th scope="col" className="label py-2 pr-4 text-right font-semibold">Net</th>
+                  <th scope="col" className="label py-2 pr-4 text-right font-semibold">R</th>
                 </tr>
               </thead>
               <tbody>

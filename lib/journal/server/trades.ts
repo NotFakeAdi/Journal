@@ -1,5 +1,5 @@
 import "server-only";
-import { and, asc, desc, eq, gte, ilike, inArray, lte, ne, or, sql, type AnyColumn, type SQL } from "drizzle-orm";
+import { and, asc, desc, eq, gte, ilike, inArray, isNotNull, isNull, lt, lte, ne, or, sql, type AnyColumn, type SQL } from "drizzle-orm";
 import { db, schema, type Database } from "@/db";
 import { FOREX_SESSIONS, type AssetClass, type Direction, type Publication, type TradeStatus } from "../constants";
 import { blockingIssues, grossFromNet, round, type CalcIssue } from "../calc/common";
@@ -101,8 +101,13 @@ export async function loadForexInstrument(tx: AnyTx, instrumentId: string | null
 
 async function currentInstrumentId(tx: AnyTx, tradeId: string | null): Promise<string | null> {
   if (!tradeId) return null;
-  const [row] = await tx.select({ instrumentId: schema.tjTrades.instrumentId }).from(schema.tjTrades).where(eq(schema.tjTrades.id, tradeId)).limit(1);
+  const [row] = await tx
+    .select({ instrumentId: schema.tjTrades.instrumentId, deletedAt: schema.tjTrades.deletedAt })
+    .from(schema.tjTrades)
+    .where(eq(schema.tjTrades.id, tradeId))
+    .limit(1);
   if (!row) throw new JournalError("That trade no longer exists.");
+  if (row.deletedAt) throw new JournalError("This trade is in Recently deleted. Restore it before editing it.");
   return row.instrumentId;
 }
 
@@ -483,7 +488,7 @@ async function writeCryptoTrade(tx: Tx, existingId: string | null, input: Crypto
 
 export async function duplicateTrade(id: string): Promise<SaveResult> {
   return db().transaction(async (tx) => {
-    const [source] = await tx.select().from(schema.tjTrades).where(eq(schema.tjTrades.id, id)).limit(1);
+    const [source] = await tx.select().from(schema.tjTrades).where(and(eq(schema.tjTrades.id, id), isNull(schema.tjTrades.deletedAt))).limit(1);
     if (!source) throw new JournalError("That trade no longer exists.");
     // One connection inside a transaction: read one after another.
     const strategies = await tx.select({ strategyId: schema.tjTradeStrategies.strategyId }).from(schema.tjTradeStrategies).where(eq(schema.tjTradeStrategies.tradeId, id));
@@ -510,6 +515,7 @@ export async function duplicateTrade(id: string): Promise<SaveResult> {
       publishedAt: _pa,
       externalId: _ext,
       importBatchId: _batch,
+      deletedAt: _deleted,
       ...rest
     } = source;
     await tx.insert(schema.tjTrades).values({ ...rest, id: newId, slug, publication: "draft", publishedAt: null, externalId: null, importBatchId: null });
@@ -534,7 +540,11 @@ export async function duplicateTrade(id: string): Promise<SaveResult> {
 }
 
 export async function setTradePublication(id: string, action: "publish" | "unpublish" | "archive" | "restore"): Promise<void> {
-  const [trade] = await db().select({ publication: schema.tjTrades.publication }).from(schema.tjTrades).where(eq(schema.tjTrades.id, id)).limit(1);
+  const [trade] = await db()
+    .select({ publication: schema.tjTrades.publication })
+    .from(schema.tjTrades)
+    .where(and(eq(schema.tjTrades.id, id), isNull(schema.tjTrades.deletedAt)))
+    .limit(1);
   if (!trade) throw new JournalError("That trade no longer exists.");
   const next: Record<typeof action, { publication: Publication; publishedAt: Date | null }> = {
     publish: { publication: "published", publishedAt: new Date() },
@@ -548,8 +558,152 @@ export async function setTradePublication(id: string, action: "publish" | "unpub
     .where(eq(schema.tjTrades.id, id));
 }
 
-export async function deleteTrade(id: string): Promise<void> {
-  await db().delete(schema.tjTrades).where(eq(schema.tjTrades.id, id));
+/* ------------------------- Soft delete and undo --------------------------- */
+
+/**
+ * Trades are soft-deleted: `deleted_at` is set and every read excludes the
+ * row (facts, lists, detail, search, export, shares). Everything attached to
+ * the trade (fills, details, screenshot links, strategy and tag links) stays
+ * in place, so restoring brings it all back exactly. A permanent delete is
+ * only possible from Recently deleted.
+ */
+export type DeletedTradeInfo = { id: string; slug: string; assetClass: AssetClass; label: string };
+
+async function tradeLabel(tx: AnyTx, id: string): Promise<DeletedTradeInfo | null> {
+  const [row] = await tx
+    .select({ id: schema.tjTrades.id, slug: schema.tjTrades.slug, assetClass: schema.tjTrades.assetClass, direction: schema.tjTrades.direction, tradeDate: schema.tjTrades.tradeDate, symbol: schema.tjInstruments.symbol })
+    .from(schema.tjTrades)
+    .innerJoin(schema.tjInstruments, eq(schema.tjInstruments.id, schema.tjTrades.instrumentId))
+    .where(eq(schema.tjTrades.id, id))
+    .limit(1);
+  return row ? { id: row.id, slug: row.slug, assetClass: row.assetClass, label: `${row.symbol} ${row.direction} on ${row.tradeDate}` } : null;
+}
+
+/** Moves a trade to Recently deleted. */
+export async function deleteTrade(id: string): Promise<DeletedTradeInfo> {
+  const res = await db()
+    .update(schema.tjTrades)
+    .set({ deletedAt: new Date() })
+    .where(and(eq(schema.tjTrades.id, id), isNull(schema.tjTrades.deletedAt)))
+    .returning({ id: schema.tjTrades.id });
+  if (!res.length) throw new JournalError("That trade no longer exists.");
+  return (await tradeLabel(db(), id))!;
+}
+
+/** Undo a delete: the trade comes back with everything attached to it. */
+export async function restoreTrade(id: string): Promise<DeletedTradeInfo> {
+  const res = await db()
+    .update(schema.tjTrades)
+    .set({ deletedAt: null })
+    .where(and(eq(schema.tjTrades.id, id), isNotNull(schema.tjTrades.deletedAt)))
+    .returning({ id: schema.tjTrades.id });
+  if (!res.length) throw new JournalError("That trade isn't in Recently deleted any more (it was restored or deleted permanently).");
+  return (await tradeLabel(db(), id))!;
+}
+
+export type PermanentDeleteResult = DeletedTradeInfo & { mediaRemoved: number; mediaKept: number };
+
+/**
+ * Deletes a trade that is already in Recently deleted, for good: the trade,
+ * its fills, details and links go; an image it used is removed too, but only
+ * when nothing else (another trade, a firm logo, a receipt, a strategy, a
+ * daily journal) still refers to it. The image bytes are removed from storage
+ * after the database change has committed.
+ */
+export async function permanentlyDeleteTrade(id: string): Promise<PermanentDeleteResult> {
+  const { info, removed, kept } = await db().transaction(async (tx) => {
+    const [row] = await tx.select({ deletedAt: schema.tjTrades.deletedAt }).from(schema.tjTrades).where(eq(schema.tjTrades.id, id)).limit(1);
+    if (!row) throw new JournalError("That trade no longer exists.");
+    if (!row.deletedAt) throw new JournalError("Only a trade in Recently deleted can be deleted permanently. Delete it first.");
+    const info = (await tradeLabel(tx, id))!;
+    const links = await tx.select({ mediaId: schema.tjTradeMedia.mediaId }).from(schema.tjTradeMedia).where(eq(schema.tjTradeMedia.tradeId, id));
+    // Cascades remove details, fills, screenshot/strategy/tag links.
+    await tx.delete(schema.tjTrades).where(eq(schema.tjTrades.id, id));
+    const removed: { id: string; storageKey: string }[] = [];
+    let kept = 0;
+    for (const mediaId of new Set(links.map((l) => l.mediaId))) {
+      if (await mediaStillUsed(tx, mediaId)) {
+        kept += 1;
+        continue;
+      }
+      const [m] = await tx.delete(schema.media).where(eq(schema.media.id, mediaId)).returning({ id: schema.media.id, storageKey: schema.media.storageKey });
+      if (m) removed.push(m);
+    }
+    return { info, removed, kept };
+  });
+  if (removed.length) {
+    const { storage } = await import("@/lib/storage");
+    for (const m of removed) await storage().delete(m.storageKey).catch(() => {});
+  }
+  return { ...info, mediaRemoved: removed.length, mediaKept: kept };
+}
+
+/** Whether anything other than the trade being removed still refers to an image. */
+async function mediaStillUsed(tx: AnyTx, mediaId: string): Promise<boolean> {
+  const list = JSON.stringify([mediaId]);
+  const res = await tx.execute<{ used: boolean }>(sql`select (
+    exists (select 1 from ${schema.tjTradeMedia} where ${schema.tjTradeMedia.mediaId} = ${mediaId})
+    or exists (select 1 from ${schema.tjPropFirms} where ${schema.tjPropFirms.logoId} = ${mediaId})
+    or exists (select 1 from ${schema.tjTransactions} where ${schema.tjTransactions.receiptId} = ${mediaId})
+    or exists (select 1 from ${schema.tjStrategies} where ${schema.tjStrategies.referenceMedia} @> ${list}::jsonb)
+    or exists (select 1 from ${schema.tjDailyJournals} where ${schema.tjDailyJournals.media} @> ${list}::jsonb)
+  ) as used`);
+  return !!res.rows[0]?.used;
+}
+
+export type DeletedTradeRow = {
+  id: string;
+  slug: string;
+  assetClass: AssetClass;
+  tradeDate: string;
+  direction: Direction;
+  status: string;
+  instrumentSymbol: string;
+  accountNickname: string;
+  currency: string;
+  netPnl: number | null;
+  realizedR: number | null;
+  deletedAt: Date;
+};
+
+/** Recently deleted trades, newest deletion first. */
+export async function listDeletedTrades(): Promise<DeletedTradeRow[]> {
+  const t = schema.tjTrades;
+  const rows = await db()
+    .select({
+      id: t.id,
+      slug: t.slug,
+      assetClass: t.assetClass,
+      tradeDate: t.tradeDate,
+      direction: t.direction,
+      status: t.status,
+      instrumentSymbol: schema.tjInstruments.symbol,
+      accountNickname: schema.tjAccounts.nickname,
+      currency: t.currency,
+      netPnl: t.netPnl,
+      realizedR: t.realizedR,
+      deletedAt: t.deletedAt,
+    })
+    .from(t)
+    .innerJoin(schema.tjAccounts, eq(schema.tjAccounts.id, t.accountId))
+    .innerJoin(schema.tjInstruments, eq(schema.tjInstruments.id, t.instrumentId))
+    .where(isNotNull(t.deletedAt))
+    .orderBy(desc(t.deletedAt), desc(t.id));
+  return rows as DeletedTradeRow[];
+}
+
+export async function countDeletedTrades(): Promise<number> {
+  const [row] = await db().select({ n: sql<number>`count(*)::int` }).from(schema.tjTrades).where(isNotNull(schema.tjTrades.deletedAt));
+  return Number(row?.n ?? 0);
+}
+
+/** Permanently deletes every trade that has been in Recently deleted for longer than `days` days (through permanentlyDeleteTrade). */
+export async function purgeDeletedTrades(days = 30, now: Date = new Date()): Promise<{ purged: number; mediaRemoved: number }> {
+  const cutoff = new Date(now.getTime() - days * 86_400_000);
+  const old = await db().select({ id: schema.tjTrades.id }).from(schema.tjTrades).where(and(isNotNull(schema.tjTrades.deletedAt), lt(schema.tjTrades.deletedAt, cutoff)));
+  let mediaRemoved = 0;
+  for (const { id } of old) mediaRemoved += (await permanentlyDeleteTrade(id)).mediaRemoved;
+  return { purged: old.length, mediaRemoved };
 }
 
 /* --------------------------------- Reads ---------------------------------- */
@@ -566,7 +720,7 @@ export type TradeDetail = {
 
 export async function getTradeDetail(id: string, tx?: Tx): Promise<TradeDetail | null> {
   const q: AnyTx = tx ?? db();
-  const [trade] = await q.select().from(schema.tjTrades).where(eq(schema.tjTrades.id, id)).limit(1);
+  const [trade] = await q.select().from(schema.tjTrades).where(and(eq(schema.tjTrades.id, id), isNull(schema.tjTrades.deletedAt))).limit(1);
   if (!trade) return null;
   const reads = [
     () => (trade.assetClass === "forex" ? q.select().from(schema.tjForexDetails).where(eq(schema.tjForexDetails.tradeId, id)).limit(1) : Promise.resolve([])),
@@ -684,7 +838,8 @@ export function jsonbAnyIlike(column: AnyColumn, pattern: string): SQL {
 
 function buildTradeWhere(filter: TradeListFilter): SQL[] {
   const t = schema.tjTrades;
-  const where: SQL[] = [];
+  // Soft-deleted trades are never listed (see listDeletedTrades).
+  const where: SQL[] = [isNull(t.deletedAt)];
   if (filter.assetClass) where.push(eq(t.assetClass, filter.assetClass));
   if (filter.accountId) where.push(eq(t.accountId, filter.accountId));
   if (filter.phaseId) where.push(eq(t.phaseId, filter.phaseId));
@@ -1022,8 +1177,8 @@ export async function recalculateOpenTradesForInstrument(instrumentId: string): 
     const [instrument] = await tx.select().from(schema.tjInstruments).where(eq(schema.tjInstruments.id, instrumentId)).limit(1);
     if (!instrument) throw new JournalError("That instrument no longer exists.");
     const t = schema.tjTrades;
-    const open = await tx.select({ id: t.id }).from(t).where(and(eq(t.instrumentId, instrumentId), eq(t.status, "open"))).orderBy(asc(t.openedAt));
-    const others = await tx.select({ id: t.id }).from(t).where(and(eq(t.instrumentId, instrumentId), ne(t.status, "open")));
+    const open = await tx.select({ id: t.id }).from(t).where(and(eq(t.instrumentId, instrumentId), eq(t.status, "open"), isNull(t.deletedAt))).orderBy(asc(t.openedAt));
+    const others = await tx.select({ id: t.id }).from(t).where(and(eq(t.instrumentId, instrumentId), ne(t.status, "open"), isNull(t.deletedAt)));
 
     let changed = 0;
     let rederived = 0;

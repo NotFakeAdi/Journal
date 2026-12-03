@@ -1,5 +1,5 @@
 import "server-only";
-import { and, asc, eq } from "drizzle-orm";
+import { and, asc, eq, isNull } from "drizzle-orm";
 import { db, schema } from "@/db";
 import { round, totalsByKey } from "../calc/common";
 import { JournalError, uniqueSlug } from "./common";
@@ -20,7 +20,7 @@ export async function mistakeTagStats(tagId: string): Promise<MistakeTagStats> {
     .select({ currency: t.currency, net: t.netPnl, r: t.realizedR })
     .from(schema.tjTradeTags)
     .innerJoin(t, eq(t.id, schema.tjTradeTags.tradeId))
-    .where(and(eq(schema.tjTradeTags.tagId, tagId), eq(t.status, "closed")));
+    .where(and(eq(schema.tjTradeTags.tagId, tagId), eq(t.status, "closed"), isNull(t.deletedAt)));
   // Summed unrounded, rounded once (see totalsByKey).
   const netByCurrency = totalsByKey(rows, (row) => row.currency, (row) => row.net);
   const rs = rows.flatMap((row) => (typeof row.r === "number" ? [row.r] : []));

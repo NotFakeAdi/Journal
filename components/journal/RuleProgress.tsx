@@ -1,3 +1,4 @@
+import { ProgressRing } from "@/components/motion";
 import type { PhaseEvaluation, RuleCheck } from "@/lib/journal/calc/rules";
 import { formatPercent } from "./format";
 
@@ -30,9 +31,15 @@ export function RuleProgress({ evaluation }: { evaluation: PhaseEvaluation }) {
               <p className="voice-title text-sm text-ink">{c.label}</p>
               <p className="meta mt-0.5 normal-case tracking-normal text-muted">{c.detail}</p>
             </div>
-            <div className="text-right">
-              <span className={`label ${STATUS_CLASS[c.status]}`}>{STATUS_LABEL[c.status]}</span>
-              {c.progressPct !== null ? <p className="meta tabular mt-0.5 normal-case tracking-normal text-muted">{formatPercent(c.progressPct)}</p> : null}
+            <div className="flex items-center gap-3 text-right">
+              <div>
+                <span className={`label ${STATUS_CLASS[c.status]}`}>{STATUS_LABEL[c.status]}</span>
+                {c.progressPct !== null ? <p className="meta tabular mt-0.5 normal-case tracking-normal text-muted">{formatPercent(c.progressPct)}</p> : null}
+              </div>
+              {c.progressPct !== null ? (
+                // Decorative beside the visible status/percent text above (aria-hidden by default with no `label`) — not a second announcement of the same figure.
+                <ProgressRing value={c.progressPct / 100} size={28} strokeWidth={2.5} className={STATUS_CLASS[c.status]} />
+              ) : null}
             </div>
           </li>
         ))}

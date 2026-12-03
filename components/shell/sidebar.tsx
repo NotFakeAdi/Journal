@@ -11,6 +11,7 @@ import { useFocusMode } from "@/components/ui/focus-mode";
 import { Icon } from "./icons";
 import { LogoutButton } from "./logout-button";
 import { MANAGE_NAV, PRIMARY_NAV, isNavActive, type NavItem } from "./nav-data";
+import { openShortcutsHelp } from "./shortcuts-store";
 
 const COLLAPSE_KEY = "journal:sidebar-collapsed";
 
@@ -135,6 +136,15 @@ export function Sidebar({ pathname }: { pathname: string }) {
         >
           <Icon name="focus" />
           {collapsed ? <span className="sr-only">Focus mode</span> : "Focus mode"}
+        </button>
+        <button
+          type="button"
+          onClick={() => openShortcutsHelp()}
+          className={cn("flex items-center gap-2.5 px-3 py-2 text-sm text-muted hover:text-ink", collapsed && "w-10 justify-center px-0")}
+          title="Keyboard shortcuts (?)"
+        >
+          <Icon name="help" />
+          {collapsed ? <span className="sr-only">Keyboard shortcuts</span> : "Keyboard shortcuts"}
         </button>
         <LogoutButton className={cn("label flex items-center gap-2.5 px-3 py-2 text-muted hover:text-ink", collapsed && "w-10 justify-center px-0")} />
         <button

@@ -33,7 +33,9 @@ const buttonVariants: Record<ButtonVariant, string> = {
   primary: "bg-ink text-paper hover:bg-ink-2 border border-ink",
   secondary: "border border-ink bg-transparent text-ink hover:bg-ink hover:text-paper",
   ghost: "border border-transparent text-ink hover:bg-paper-2",
-  danger: "border border-danger bg-danger text-white hover:opacity-90",
+  // text-paper (not white): white on the `danger` fill is ~1.9:1, far below
+  // the 4.5:1 text needs; graphite-900 on it is 8.9:1.
+  danger: "border border-danger bg-danger text-paper hover:opacity-90",
   link: "text-ink underline underline-offset-4 decoration-rule-soft hover:decoration-ink px-0! h-auto!",
 };
 const buttonSizes: Record<ButtonSize, string> = {
@@ -75,8 +77,12 @@ export function Spinner({ className }: { className?: string }) {
 
 /* ------------------------------- Fields ---------------------------------- */
 
+// No `focus:outline-none` here: that utility matches plain `:focus` (not
+// `:focus-visible`) but with higher specificity than the global
+// `:focus-visible` rule in app/globals.css, so it was silently cancelling
+// every field's keyboard focus ring, leaving only the border-colour change.
 const fieldBase =
-  "w-full border border-rule-soft bg-paper px-3 font-sans text-sm text-ink placeholder:text-muted/70 transition-colors hover:border-muted focus:border-ink focus:outline-none disabled:opacity-50 aria-invalid:border-danger";
+  "w-full border border-rule-soft bg-paper px-3 font-sans text-sm text-ink placeholder:text-muted/70 transition-colors hover:border-muted focus:border-ink disabled:opacity-50 aria-invalid:border-danger";
 
 export const Input = forwardRef<HTMLInputElement, InputHTMLAttributes<HTMLInputElement>>(function Input(
   { className, ...rest },
@@ -165,7 +171,9 @@ const badgeTones = {
   draft: "border-rule-soft text-muted",
   published: "border-ink bg-ink text-paper",
   scheduled: "border-accent text-accent",
-  archived: "border-rule-soft bg-paper-2 text-muted",
+  // text-muted on bg-paper-2 is 4.4:1 (fails 4.5:1 for this small/uppercase
+  // text); text-ink-2 on the same fill is 7.9:1.
+  archived: "border-rule-soft bg-paper-2 text-ink-2",
   warning: "border-accent text-accent",
   success: "border-success text-success",
 } as const;
@@ -286,6 +294,8 @@ export function Dialog({
   size?: "sm" | "md" | "lg" | "xl";
 }) {
   const ref = useRef<HTMLDialogElement>(null);
+  const titleId = useId();
+  const descriptionId = useId();
   // A click lands on the <dialog> itself only from the backdrop, but also when a
   // drag (say, selecting text in a field) starts inside and ends over the
   // backdrop. Only a press that began on the backdrop closes the dialog.
@@ -305,6 +315,8 @@ export function Dialog({
   return (
     <dialog
       ref={ref}
+      aria-labelledby={titleId}
+      aria-describedby={description ? descriptionId : undefined}
       onClose={onClose}
       onCancel={(e) => {
         e.preventDefault();
@@ -327,8 +339,12 @@ export function Dialog({
         <div className="flex max-h-[85dvh] flex-col">
           <div className="flex items-start justify-between gap-4 border-b border-rule-soft px-6 py-4">
             <div>
-              <h2 className="headline text-2xl">{title}</h2>
-              {description ? <p className="mt-1 text-sm text-muted">{description}</p> : null}
+              <h2 id={titleId} className="headline text-2xl">{title}</h2>
+              {description ? (
+                <p id={descriptionId} className="mt-1 text-sm text-muted">
+                  {description}
+                </p>
+              ) : null}
             </div>
             <button type="button" onClick={onClose} className="label -mr-2 p-2 text-muted hover:text-ink" aria-label="Close">
               Close

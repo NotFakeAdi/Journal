@@ -36,7 +36,7 @@ export function ShareButton({ resourceType, resourceId, defaultTitle }: { resour
       >
         Share
       </Button>
-      <Dialog open={open} onClose={() => setOpen(false)} title="Share read-only" description="A private link plus a separate access code. Guests see only this item." size="lg">
+      <Dialog open={open} onClose={() => setOpen(false)} title="Share read-only" description="A private link plus a separate access code. Guests see only this item, and only the categories you tick." size="xl">
         <div className="space-y-8">
           <ShareCreateForm fixed={{ resourceType, resourceId, defaultTitle }} onCreated={load} />
           {resourceType !== "report" ? (

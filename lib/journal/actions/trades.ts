@@ -2,6 +2,7 @@
 
 import { z } from "zod";
 import { requireOwner } from "@/lib/auth/dal";
+import { invalidate, TAGS } from "@/lib/revalidate";
 import type { ActionResult } from "../server/common";
 import { failure, invalidateJournal, logJournal } from "../server/common";
 import * as trades from "../server/trades";
@@ -108,14 +109,56 @@ export async function restoreTradeAction(tradeId: string): Promise<ActionResult>
   return setPublication(tradeId, "restore", "Restored");
 }
 
-export async function deleteTradeAction(tradeId: string): Promise<ActionResult> {
+/** Moves the trade to Recently deleted (soft delete). Undo with restoreDeletedTradeAction. */
+export async function deleteTradeAction(tradeId: string): Promise<ActionResult<trades.DeletedTradeInfo>> {
   try {
     const { user } = await requireOwner();
     const parsedId = id.parse(tradeId);
-    await trades.deleteTrade(parsedId);
+    const info = await trades.deleteTrade(parsedId);
     invalidateJournal();
-    await logJournal(user.id, "Deleted trade", "trade", parsedId);
-    return { ok: true, data: null };
+    await logJournal(user.id, `Deleted trade “${info.slug}” (in Recently deleted)`, "trade", parsedId);
+    return { ok: true, data: info };
+  } catch (err) {
+    return failure(err);
+  }
+}
+
+/** Undo a delete: brings the trade back from Recently deleted with everything attached. */
+export async function restoreDeletedTradeAction(tradeId: string): Promise<ActionResult<trades.DeletedTradeInfo>> {
+  try {
+    const { user } = await requireOwner();
+    const parsedId = id.parse(tradeId);
+    const info = await trades.restoreTrade(parsedId);
+    invalidateJournal();
+    await logJournal(user.id, `Restored deleted trade “${info.slug}”`, "trade", parsedId);
+    return { ok: true, data: info };
+  } catch (err) {
+    return failure(err);
+  }
+}
+
+/** Deletes a trade in Recently deleted for good (and any image only it used). */
+export async function permanentlyDeleteTradeAction(tradeId: string): Promise<ActionResult<trades.PermanentDeleteResult>> {
+  try {
+    const { user } = await requireOwner();
+    const parsedId = id.parse(tradeId);
+    const result = await trades.permanentlyDeleteTrade(parsedId);
+    invalidate([TAGS.journal, TAGS.media]);
+    await logJournal(user.id, `Permanently deleted trade “${result.slug}” (${result.mediaRemoved} image(s) removed)`, "trade", parsedId);
+    return { ok: true, data: result };
+  } catch (err) {
+    return failure(err);
+  }
+}
+
+/** Permanently deletes every trade that has been in Recently deleted for more than 30 days. Run by the owner only, never on a timer. */
+export async function purgeOldDeletedTradesAction(): Promise<ActionResult<{ purged: number; mediaRemoved: number }>> {
+  try {
+    const { user } = await requireOwner();
+    const result = await trades.purgeDeletedTrades(30);
+    invalidate([TAGS.journal, TAGS.media]);
+    await logJournal(user.id, `Permanently deleted ${result.purged} trade(s) older than 30 days from Recently deleted`, "trade");
+    return { ok: true, data: result };
   } catch (err) {
     return failure(err);
   }

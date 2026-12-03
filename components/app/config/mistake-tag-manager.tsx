@@ -45,12 +45,12 @@ export function MistakeTagManager({ tags }: { tags: MistakeTagRow[] }) {
           <table className="w-full min-w-[640px] border-collapse text-left text-sm">
             <thead>
               <tr className="border-b border-rule-soft">
-                <th className="label py-2">Name</th>
-                <th className="label py-2">Trades</th>
-                <th className="label py-2">Total R</th>
-                <th className="label py-2">Net impact</th>
-                <th className="label py-2">Status</th>
-                <th />
+                <th scope="col" className="label py-2">Name</th>
+                <th scope="col" className="label py-2">Trades</th>
+                <th scope="col" className="label py-2">Total R</th>
+                <th scope="col" className="label py-2">Net impact</th>
+                <th scope="col" className="label py-2">Status</th>
+                <th scope="col" />
               </tr>
             </thead>
             <tbody>

@@ -24,15 +24,15 @@ export function TradeTable({
       <table className="w-full min-w-[640px] border-collapse text-sm">
         <thead>
           <tr className="label border-b border-rule-soft bg-paper-2/60 text-muted">
-            <th className="p-2.5 text-left">Date</th>
-            <th className="p-2.5 text-left">Instrument</th>
-            <th className="p-2.5 text-left">Dir</th>
-            <th className="p-2.5 text-right">Entry → exit</th>
-            <th className="p-2.5 text-right">{variant === "forex" ? "Pips" : "Qty"}</th>
-            {showAccount ? <th className="p-2.5 text-left">Account</th> : null}
-            <th className="p-2.5 text-left">Setup</th>
-            <th className="p-2.5 text-right">Net</th>
-            <th className="p-2.5 text-right">R</th>
+            <th scope="col" className="p-2.5 text-left">Date</th>
+            <th scope="col" className="p-2.5 text-left">Instrument</th>
+            <th scope="col" className="p-2.5 text-left">Dir</th>
+            <th scope="col" className="p-2.5 text-right">Entry → exit</th>
+            <th scope="col" className="p-2.5 text-right">{variant === "forex" ? "Pips" : "Qty"}</th>
+            {showAccount ? <th scope="col" className="p-2.5 text-left">Account</th> : null}
+            <th scope="col" className="p-2.5 text-left">Setup</th>
+            <th scope="col" className="p-2.5 text-right">Net</th>
+            <th scope="col" className="p-2.5 text-right">R</th>
           </tr>
         </thead>
         <tbody>

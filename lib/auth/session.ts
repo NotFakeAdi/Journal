@@ -5,6 +5,7 @@ import { connection } from "next/server";
 import { cache } from "react";
 import { db, schema } from "@/db";
 import { generateToken, hmac, sha256Hex } from "./crypto";
+import { revokeAllTrustedDevices } from "./device";
 
 const DAY = 24 * 60 * 60 * 1000;
 export const SESSION_TTL_MS = 30 * DAY;
@@ -84,11 +85,16 @@ export async function createOwnerSession(meta: { userAgent?: string | null; ipHa
   return { token, sessionId, expiresAt };
 }
 
+/** Sets the owner session cookie. Only call from a Server Action or Route Handler. */
+export async function setSessionCookie(token: string, expiresAt: Date): Promise<void> {
+  (await cookies()).set(SESSION_COOKIE, token, cookieOptions(expiresAt));
+}
+
 /** Creates a session row and sets the cookie. Only call from a Server Action or Route Handler. */
 export async function createSession(): Promise<void> {
   const h = await headers();
   const { token, expiresAt } = await createOwnerSession({ userAgent: h.get("user-agent"), ipHash: await clientNetworkHash() });
-  (await cookies()).set(SESSION_COOKIE, token, cookieOptions(expiresAt));
+  await setSessionCookie(token, expiresAt);
 }
 
 /** Validates a raw session token against owner_sessions (sliding expiry). Exported for tests. */
@@ -178,6 +184,16 @@ export async function invalidateOtherSessions(keepSessionId: string): Promise<nu
 
 export async function invalidateAllSessions(): Promise<void> {
   await db().delete(schema.ownerSessions);
+}
+
+/**
+ * "Sign out everywhere": ends every owner session, this one included, and
+ * revokes every trusted device. No request needed; the action clears cookies.
+ */
+export async function endAllOwnerAccess(): Promise<{ sessions: number; devices: number }> {
+  const sessions = await db().delete(schema.ownerSessions).returning({ id: schema.ownerSessions.id });
+  const devices = await revokeAllTrustedDevices();
+  return { sessions: sessions.length, devices };
 }
 
 export async function purgeExpiredSessions(): Promise<void> {

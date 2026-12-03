@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { connection } from "next/server";
 import { Suspense } from "react";
+import { DailyAssetClassSwitch } from "@/components/app/daily/asset-class-switch";
 import { TableSkeleton } from "@/components/ui/skeletons";
 import { Badge, PageHeader } from "@/components/ui/ui";
 import { ASSET_CLASS_LABELS, type AssetClass } from "@/lib/journal/constants";
@@ -63,19 +64,7 @@ async function Content({ searchParams }: { searchParams: PageProps<"/daily">["se
 
   return (
     <div className="space-y-4">
-      <div role="tablist" aria-label="Asset class" className="flex border border-ink">
-        {(["forex", "crypto"] as const).map((a) => (
-          <Link
-            key={a}
-            href={`/daily?assetClass=${a}`}
-            role="tab"
-            aria-selected={assetClass === a}
-            className={`h-10 px-4 text-sm leading-10 transition-colors ${assetClass === a ? "bg-ink text-paper" : "bg-paper text-ink hover:bg-paper-2"}`}
-          >
-            {ASSET_CLASS_LABELS[a]}
-          </Link>
-        ))}
-      </div>
+      <DailyAssetClassSwitch assetClass={assetClass} />
 
       {rows.length ? (
         <div className="overflow-x-auto">

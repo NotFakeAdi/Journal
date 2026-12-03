@@ -1,5 +1,5 @@
 import "server-only";
-import { and, asc, eq } from "drizzle-orm";
+import { and, asc, eq, isNull } from "drizzle-orm";
 import { db, schema } from "@/db";
 import type { AssetClass } from "../constants";
 
@@ -66,7 +66,7 @@ export async function loadOpenPositions(): Promise<OpenPosition[]> {
     .innerJoin(a, eq(a.id, t.accountId))
     .leftJoin(c, eq(c.tradeId, t.id))
     .leftJoin(f, eq(f.tradeId, t.id))
-    .where(and(eq(t.status, "open")))
+    .where(and(eq(t.status, "open"), isNull(t.deletedAt)))
     .orderBy(asc(t.openedAt));
 
   return rows.map((r) => {

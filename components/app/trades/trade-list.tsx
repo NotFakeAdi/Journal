@@ -3,12 +3,13 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { Fragment, useState, useTransition } from "react";
-import { deleteTradeAction, duplicateTradeAction } from "@/lib/journal/actions/trades";
+import { duplicateTradeAction } from "@/lib/journal/actions/trades";
 import { SESSION_LABELS, type ForexSession } from "@/lib/journal/constants";
 import type { TradeListResult, TradeListRow } from "@/lib/journal/server/trades";
 import { Pagination } from "@/components/ui/Pagination";
 import { useToast } from "@/components/ui/toast";
-import { Button, ConfirmDialog, cx } from "@/components/ui/ui";
+import { Button, cx } from "@/components/ui/ui";
+import { UndoDeleteBar, useDeleteTradeWithUndo } from "./undo-delete";
 import { LinkButton } from "@/components/ui/link-button";
 
 function money(v: number | null, currency: string): string {
@@ -45,7 +46,7 @@ export function TradeList({
   const [pending, start] = useTransition();
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set());
   const [selected, setSelected] = useState<string[]>([]);
-  const [deleting, setDeleting] = useState<TradeListRow | null>(null);
+  const deleteWithUndo = useDeleteTradeWithUndo();
   void assetClass;
 
   function toggle(set: Set<string>, id: string) {
@@ -91,20 +92,20 @@ export function TradeList({
         <table className="w-full min-w-[860px] border-collapse text-left text-sm">
           <thead>
             <tr className="border-b border-rule-soft">
-              <th className="w-8 py-2.5">
+              <th scope="col" className="w-8 py-2.5">
                 <span className="sr-only">Compare</span>
               </th>
-              <th className="w-8 py-2.5">
+              <th scope="col" className="w-8 py-2.5">
                 <span className="sr-only">Expand</span>
               </th>
-              <th className="label py-2.5">Date</th>
-              <th className="label py-2.5">Instrument</th>
-              <th className="label py-2.5">Account</th>
-              <th className="label py-2.5">Side</th>
-              <th className="label py-2.5">Status</th>
-              <th className="label py-2.5 text-right">Net</th>
-              <th className="label py-2.5 text-right">R</th>
-              <th className="py-2.5">
+              <th scope="col" className="label py-2.5">Date</th>
+              <th scope="col" className="label py-2.5">Instrument</th>
+              <th scope="col" className="label py-2.5">Account</th>
+              <th scope="col" className="label py-2.5">Side</th>
+              <th scope="col" className="label py-2.5">Status</th>
+              <th scope="col" className="label py-2.5 text-right">Net</th>
+              <th scope="col" className="label py-2.5 text-right">R</th>
+              <th scope="col" className="py-2.5">
                 <span className="sr-only">Actions</span>
               </th>
             </tr>
@@ -178,7 +179,21 @@ export function TradeList({
                         >
                           Duplicate
                         </Button>
-                        <Button size="sm" variant="ghost" className="text-danger" disabled={pending} onClick={() => setDeleting(t)}>
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          className="text-danger"
+                          disabled={pending}
+                          onClick={() =>
+                            // Soft delete: the trade goes to Recently deleted and the Undo bar appears.
+                            start(async () => {
+                              if (await deleteWithUndo(t.id, `${t.instrumentSymbol} ${t.direction} on ${t.tradeDate}`)) {
+                                setSelected((s) => s.filter((x) => x !== t.id));
+                                router.refresh();
+                              }
+                            })
+                          }
+                        >
                           Delete
                         </Button>
                       </div>
@@ -228,27 +243,13 @@ export function TradeList({
         </p>
       ) : null}
 
-      <ConfirmDialog
-        open={!!deleting}
-        onClose={() => setDeleting(null)}
-        onConfirm={() => {
-          const target = deleting!;
-          setDeleting(null);
-          start(async () => {
-            const res = await deleteTradeAction(target.id);
-            if (!res.ok) {
-              toast.show(res.error, "error");
-              return;
-            }
-            setSelected((s) => s.filter((x) => x !== target.id));
-            toast.show(`Deleted ${target.instrumentSymbol} ${target.tradeDate}`, "success");
-            router.refresh();
-          });
-        }}
-        title="Delete this trade?"
-        description={deleting ? `${deleting.instrumentSymbol} ${deleting.direction} on ${deleting.tradeDate}. Its fills, screenshot links and tags go with it. This cannot be undone.` : undefined}
-        confirmLabel="Delete trade"
-      />
+      <div className="flex justify-end">
+        <Link href="/trades/deleted" className="label hover:underline">
+          Recently deleted
+        </Link>
+      </div>
+
+      <UndoDeleteBar />
     </div>
   );
 }

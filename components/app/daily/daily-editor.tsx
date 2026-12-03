@@ -4,8 +4,10 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useId, useRef, useState, useTransition, type ReactNode } from "react";
+import { WaveBars } from "@/components/motion";
 import { formatMoney } from "@/components/ui/format";
 import { ErrorSummary, useLiveIssues } from "@/components/ui/field-issues";
+import { useFocusMode, useFocusModeStatus } from "@/components/ui/focus-mode";
 import { MediaPickerDialog } from "@/components/ui/media-picker";
 import { useToast } from "@/components/ui/toast";
 import { Badge, Button, ConfirmDialog, Field, Select, Textarea } from "@/components/ui/ui";
@@ -140,7 +142,7 @@ export function DailyEditor({ assetClass, date, data, media, today }: { assetCla
   const [mediaItems, setMediaItems] = useState<MediaItem[]>(media);
   const [pickerOpen, setPickerOpen] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
-  const [focusMode, setFocusMode] = useState(false);
+  const focusMode = useFocusMode();
   const [saving, startSaving] = useTransition();
   const [deleting, startDeleting] = useTransition();
   const [lastSavedAt, setLastSavedAt] = useState<Date | null>(j ? new Date(j.updatedAt) : null);
@@ -306,9 +308,29 @@ export function DailyEditor({ assetClass, date, data, media, today }: { assetCla
     );
   }
 
+  const statusNode = (
+    <span className="meta normal-case text-muted" aria-live="polite">
+      {saving ? (
+        "Saving…"
+      ) : saveError ? (
+        <span className="text-danger">Not saved: {saveError}</span>
+      ) : dirty ? (
+        "Unsaved changes"
+      ) : lastSavedAt ? (
+        `Saved ${lastSavedAt.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`
+      ) : (
+        "Not saved yet"
+      )}
+    </span>
+  );
+  // Keeps the save status visible inside the focus-mode chrome (rendered by
+  // AppShell) instead of this editor drawing its own overlay — see
+  // components/ui/focus-mode.tsx.
+  useFocusModeStatus(statusNode);
+
   return (
-    <div className={focusMode ? "fixed inset-0 z-40 overflow-y-auto bg-paper p-4 sm:p-8" : undefined}>
-      <div className={focusMode ? "mx-auto max-w-3xl space-y-8" : "space-y-8"}>
+    <div className="space-y-8">
+      {!focusMode.active ? (
         <div className="space-y-2 border-b border-rule-soft pb-4">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="flex flex-wrap items-center gap-2">
@@ -321,7 +343,7 @@ export function DailyEditor({ assetClass, date, data, media, today }: { assetCla
                 value={date}
                 {...live.inputProps("journalDate")}
                 onChange={(e) => e.target.value && navigate(`/daily/${assetClass}/${e.target.value}`)}
-                className="h-9 border border-rule-soft bg-paper px-2 text-sm text-ink focus:border-ink focus:outline-none aria-invalid:border-danger"
+                className="h-9 border border-rule-soft bg-paper px-2 text-sm text-ink focus:border-ink aria-invalid:border-danger"
                 aria-label="Jump to date"
               />
               <Button variant="ghost" size="sm" onClick={() => navigate(`/daily/${assetClass}/${shiftDate(date, 1)}`)} aria-label="Next day">
@@ -333,31 +355,20 @@ export function DailyEditor({ assetClass, date, data, media, today }: { assetCla
               </Button>
             </div>
             <div className="flex items-center gap-3">
-              <span className="meta normal-case text-muted" aria-live="polite">
-                {saving ? (
-                  "Saving…"
-                ) : saveError ? (
-                  <span className="text-danger">Not saved: {saveError}</span>
-                ) : dirty ? (
-                  "Unsaved changes"
-                ) : lastSavedAt ? (
-                  `Saved ${lastSavedAt.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`
-                ) : (
-                  "Not saved yet"
-                )}
-              </span>
+              {statusNode}
               {saveError ? (
                 <Button variant="secondary" size="sm" onClick={saveNow} loading={saving}>
                   Retry
                 </Button>
               ) : null}
-              <Button variant="ghost" size="sm" onClick={() => setFocusMode((f) => !f)}>
-                {focusMode ? "Exit focus mode" : "Focus mode"}
+              <Button variant="ghost" size="sm" onClick={focusMode.enter}>
+                Focus mode
               </Button>
             </div>
           </div>
           {live.show("journalDate") ? <div className="text-[0.8125rem]">{live.message("journalDate", (v) => navigate(`/daily/${assetClass}/${v}`))}</div> : null}
         </div>
+      ) : null}
 
         <div className="border border-rule-soft p-4">
           <p className="label">Trades this day</p>
@@ -462,7 +473,12 @@ export function DailyEditor({ assetClass, date, data, media, today }: { assetCla
             ) : (
               <p className="border border-dashed border-rule-soft px-4 py-6 text-center text-sm text-muted">No screenshots yet. Drop an image here, or use Add image.</p>
             )}
-            {uploadingScreenshot ? <p className="meta mt-2 normal-case tracking-normal text-muted">Uploading…</p> : null}
+            {uploadingScreenshot ? (
+              <div className="mt-2 flex items-center gap-2 text-muted">
+                <WaveBars />
+                <span className="meta normal-case tracking-normal">Uploading…</span>
+              </div>
+            ) : null}
           </div>
         </Field>
         <MediaPickerDialog
@@ -501,7 +517,6 @@ export function DailyEditor({ assetClass, date, data, media, today }: { assetCla
           title="Delete this daily journal entry?"
           description="This only removes the journal entry; trades for this day are not affected. This cannot be undone."
         />
-      </div>
     </div>
   );
 }

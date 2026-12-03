@@ -102,6 +102,8 @@ describe.skipIf(!TEST_URL)("trading journal: trades (Postgres)", () => {
   afterAll(async () => {
     const { inArray } = await import("drizzle-orm");
     if (createdTradeIds.length) await dbmod.db().delete(dbmod.schema.tjTrades).where(inArray(dbmod.schema.tjTrades.id, createdTradeIds));
+    // Any trade left on the test accounts (including soft-deleted ones) goes too, so the accounts can be removed.
+    if (createdAccountIds.length) await dbmod.db().delete(dbmod.schema.tjTrades).where(inArray(dbmod.schema.tjTrades.accountId, createdAccountIds));
     if (createdAccountIds.length) await dbmod.db().delete(dbmod.schema.tjAccounts).where(inArray(dbmod.schema.tjAccounts.id, createdAccountIds));
     if (createdInstrumentIds.length) await dbmod.db().delete(dbmod.schema.tjInstruments).where(inArray(dbmod.schema.tjInstruments.id, createdInstrumentIds));
     if (createdStrategyIds.length) await dbmod.db().delete(dbmod.schema.tjStrategies).where(inArray(dbmod.schema.tjStrategies.id, createdStrategyIds));
@@ -307,6 +309,8 @@ describe.skipIf(!TEST_URL)("trading journal: trades (Postgres)", () => {
     await trades.deleteTrade(res.id);
     const detail = await trades.getTradeDetail(res.id);
     expect(detail).toBeNull();
+    // Soft delete: the row stays in Recently deleted until it is deleted permanently.
+    await trades.permanentlyDeleteTrade(res.id);
   });
 
   it("lists forex trades with filters, pagination and totals", async () => {

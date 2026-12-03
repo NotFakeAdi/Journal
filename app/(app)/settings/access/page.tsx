@@ -5,9 +5,10 @@ import { Bone } from "@/components/ui/skeletons";
 import { Badge, PageHeader } from "@/components/ui/ui";
 import { ownerCodeSource } from "@/lib/auth/access-code";
 import { requireOwnerPage } from "@/lib/auth/dal";
+import { listTrustedDevices, readDeviceToken } from "@/lib/auth/device";
 import { listOwnerSessions } from "@/lib/auth/session";
 import { describeUserAgent } from "@/lib/auth/user-agent";
-import { ChangeCodeForm, RevokeSessionButton, SignOutButtons } from "./access-forms";
+import { ChangeCodeForm, RevokeAllDevicesButton, RevokeDeviceButton, RevokeSessionButton, SignOutButtons } from "./access-forms";
 
 export const metadata: Metadata = { title: "Access" };
 
@@ -27,7 +28,7 @@ const when = (d: Date) =>
 
 async function Content() {
   const { sessionId } = await requireOwnerPage();
-  const [source, sessions] = await Promise.all([ownerCodeSource(), listOwnerSessions()]);
+  const [source, sessions, devices] = await Promise.all([ownerCodeSource(), listOwnerSessions(), readDeviceToken().then((token) => listTrustedDevices(token))]);
 
   return (
     <div className="space-y-10">
@@ -52,7 +53,10 @@ async function Content() {
         )}
       </Section>
 
-      <Section title="Sessions" description="Each browser stays signed in for 30 days after it was last used. Changing the code signs out every other session.">
+      <Section
+        title="Sessions"
+        description="Each browser stays signed in for 30 days after it was last used. Changing the code signs out every other session. Signing out ends the session but keeps the browser as a trusted device, unless you choose “Sign out and forget this device”."
+      >
         <ul className="divide-y divide-rule-soft border-y border-rule-soft">
           {sessions.map((s) => (
             <li key={s.id} className="flex flex-col gap-2 py-3 sm:flex-row sm:items-center sm:justify-between">
@@ -72,6 +76,37 @@ async function Content() {
         <div className="mt-5">
           <SignOutButtons />
         </div>
+      </Section>
+
+      <Section
+        title="Trusted devices"
+        description="Browsers that entered the code before. A trusted device still needs the code; it is only exempt from the lockout that applies after many wrong codes from many networks, so a stranger cannot lock you out. Trust lasts 90 days after the device was last used to enter. Changing the code and signing out everywhere revoke every device."
+      >
+        {devices.length === 0 ? (
+          <p className="border-y border-rule-soft py-4 text-sm text-muted">No trusted devices. The next browser that enters the code becomes one.</p>
+        ) : (
+          <ul className="divide-y divide-rule-soft border-y border-rule-soft">
+            {devices.map((d) => (
+              <li key={d.id} className="flex flex-col gap-2 py-3 sm:flex-row sm:items-center sm:justify-between">
+                <div>
+                  <p className="flex items-center gap-2 text-sm text-ink">
+                    {d.label || "Unknown browser"}
+                    {d.current ? <Badge tone="published">This device</Badge> : null}
+                  </p>
+                  <p className="meta mt-1 normal-case tracking-normal text-muted">
+                    Trusted {when(d.createdAt)} · last used {when(d.lastUsedAt)} · expires {when(d.expiresAt)}
+                  </p>
+                </div>
+                <RevokeDeviceButton deviceId={d.id} current={d.current} />
+              </li>
+            ))}
+          </ul>
+        )}
+        {devices.length > 0 ? (
+          <div className="mt-5">
+            <RevokeAllDevicesButton count={devices.length} />
+          </div>
+        ) : null}
       </Section>
     </div>
   );

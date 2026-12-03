@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { cn } from "@/components/ui/format";
 import { Drawer } from "@/components/motion/modal-transition";
 import { openCommandPalette } from "@/components/command/palette-store";
@@ -10,6 +10,7 @@ import { useFocusMode } from "@/components/ui/focus-mode";
 import { Icon } from "./icons";
 import { LogoutButton } from "./logout-button";
 import { MANAGE_NAV, PRIMARY_NAV, isNavActive } from "./nav-data";
+import { openShortcutsHelp } from "./shortcuts-store";
 
 /** Mobile top bar (menu, wordmark, search, new trade) + the bottom-sheet nav it opens. */
 /** Reads the URL, so it must render inside <Suspense> (see AppShell); the fallback is the same nav with no active item. */
@@ -20,11 +21,24 @@ export function ActiveMobileNav() {
 export function MobileNav({ pathname }: { pathname: string }) {
   const focusMode = useFocusMode();
   const [open, setOpen] = useState(false);
+  // `Drawer` (components/motion/modal-transition.tsx) handles Escape but not
+  // initial focus or returning focus to the opener — done here instead.
+  const openerRef = useRef<HTMLButtonElement>(null);
+  const closeRef = useRef<HTMLButtonElement>(null);
+
+  useEffect(() => {
+    if (open) closeRef.current?.focus();
+    else openerRef.current?.focus();
+  }, [open]);
+
+  function close() {
+    setOpen(false);
+  }
 
   return (
     <>
       <header className="sticky top-0 z-40 flex h-14 items-center justify-between border-b border-rule-soft bg-paper px-3 md:hidden">
-        <button type="button" onClick={() => setOpen(true)} aria-label="Open navigation" className="p-2 text-ink">
+        <button ref={openerRef} type="button" onClick={() => setOpen(true)} aria-label="Open navigation" aria-expanded={open} className="p-2 text-ink">
           <Icon name="menu" width={22} height={22} />
         </button>
         <Link href="/" className="headline text-base">
@@ -40,10 +54,10 @@ export function MobileNav({ pathname }: { pathname: string }) {
         </div>
       </header>
 
-      <Drawer open={open} onClose={() => setOpen(false)} side="bottom" title="Navigation">
+      <Drawer open={open} onClose={close} side="bottom" title="Navigation">
         <div className="flex items-center justify-between border-b border-rule-soft px-4 py-3">
           <span className="label text-ink">Navigate</span>
-          <button type="button" onClick={() => setOpen(false)} aria-label="Close" className="p-1 text-muted hover:text-ink">
+          <button ref={closeRef} type="button" onClick={close} aria-label="Close" className="p-1 text-muted hover:text-ink">
             <Icon name="close" />
           </button>
         </div>
@@ -89,6 +103,17 @@ export function MobileNav({ pathname }: { pathname: string }) {
             >
               <Icon name="focus" />
               Focus mode
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                close();
+                openShortcutsHelp();
+              }}
+              className="flex items-center gap-2.5 px-3 py-2.5 text-sm text-muted"
+            >
+              <Icon name="help" />
+              Keyboard shortcuts
             </button>
             <LogoutButton className="label flex items-center gap-2.5 px-3 py-2.5 text-muted" />
           </div>

@@ -1,5 +1,5 @@
 import "server-only";
-import { desc, eq, or, sql, type SQL } from "drizzle-orm";
+import { and, desc, eq, isNull, or, sql, type SQL } from "drizzle-orm";
 import { db, schema } from "@/db";
 
 /**
@@ -73,18 +73,21 @@ async function searchTrades(query: string, limit: number): Promise<SearchResult[
     .from(schema.tjTrades)
     .innerJoin(schema.tjInstruments, eq(schema.tjInstruments.id, schema.tjTrades.instrumentId))
     .where(
-      or(
-        sql`${schema.tjTrades.slug} ilike ${pattern}`,
-        sql`${schema.tjInstruments.symbol} ilike ${pattern}`,
-        sql`${schema.tjTrades.notes} ilike ${pattern}`,
-        sql`${schema.tjTrades.lesson} ilike ${pattern}`,
-        sql`${schema.tjTrades.entryReason} ilike ${pattern}`,
-        sql`${schema.tjTrades.exitReason} ilike ${pattern}`,
-        sql`${schema.tjTrades.thesis} ilike ${pattern}`,
-        sql`${schema.tjTrades.privateNotes} ilike ${pattern}`,
-        // Entry models and confluences: any list element matches (element by element, never the JSON text).
-        sql`exists (select 1 from jsonb_array_elements_text(${schema.tjTrades.entryModels}) as em(v) where em.v ilike ${pattern})`,
-        sql`exists (select 1 from jsonb_array_elements_text(${schema.tjTrades.confluences}) as cf(v) where cf.v ilike ${pattern})`,
+      and(
+        isNull(schema.tjTrades.deletedAt),
+        or(
+          sql`${schema.tjTrades.slug} ilike ${pattern}`,
+          sql`${schema.tjInstruments.symbol} ilike ${pattern}`,
+          sql`${schema.tjTrades.notes} ilike ${pattern}`,
+          sql`${schema.tjTrades.lesson} ilike ${pattern}`,
+          sql`${schema.tjTrades.entryReason} ilike ${pattern}`,
+          sql`${schema.tjTrades.exitReason} ilike ${pattern}`,
+          sql`${schema.tjTrades.thesis} ilike ${pattern}`,
+          sql`${schema.tjTrades.privateNotes} ilike ${pattern}`,
+          // Entry models and confluences: any list element matches (element by element, never the JSON text).
+          sql`exists (select 1 from jsonb_array_elements_text(${schema.tjTrades.entryModels}) as em(v) where em.v ilike ${pattern})`,
+          sql`exists (select 1 from jsonb_array_elements_text(${schema.tjTrades.confluences}) as cf(v) where cf.v ilike ${pattern})`,
+        ),
       ),
     )
     .orderBy(desc(schema.tjTrades.tradeDate), desc(schema.tjTrades.createdAt))

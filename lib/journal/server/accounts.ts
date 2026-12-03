@@ -616,8 +616,15 @@ export async function deleteSnapshot(id: string): Promise<void> {
 export async function deleteAccount(id: string): Promise<{ nickname: string }> {
   const [acct] = await db().select({ nickname: schema.tjAccounts.nickname }).from(schema.tjAccounts).where(eq(schema.tjAccounts.id, id)).limit(1);
   if (!acct) throw new JournalError("That account no longer exists.");
-  const [{ n }] = await db().select({ n: count() }).from(schema.tjTrades).where(eq(schema.tjTrades.accountId, id));
-  if (Number(n) > 0) throw new JournalError(`This account has ${n} trade${Number(n) === 1 ? "" : "s"}. Archive it instead of deleting it.`);
+  // Counts trades in Recently deleted too: they still belong to the account until deleted permanently.
+  const [{ n, deleted }] = await db()
+    .select({ n: count(), deleted: count(schema.tjTrades.deletedAt) })
+    .from(schema.tjTrades)
+    .where(eq(schema.tjTrades.accountId, id));
+  if (Number(n) > 0) {
+    const inBin = Number(deleted) ? ` (${deleted} of them in Recently deleted)` : "";
+    throw new JournalError(`This account has ${n} trade${Number(n) === 1 ? "" : "s"}${inBin}. Archive it instead of deleting it.`);
+  }
   await db().delete(schema.tjAccounts).where(eq(schema.tjAccounts.id, id));
   return acct;
 }

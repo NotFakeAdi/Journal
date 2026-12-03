@@ -1,6 +1,9 @@
 import "server-only";
-import { and, asc, eq, gte, inArray, lte } from "drizzle-orm";
+import { createHash } from "node:crypto";
+import { and, asc, eq, gte, inArray, isNotNull, isNull, lte, notInArray, type SQL } from "drizzle-orm";
+import type { PgTable } from "drizzle-orm/pg-core";
 import { db, schema } from "@/db";
+import { storage } from "@/lib/storage";
 import type { AssetClass } from "../constants";
 
 /**
@@ -15,7 +18,8 @@ export type ExportFilter = { assetClass?: AssetClass; accountId?: string; from?:
 
 export async function exportTrades(filter: ExportFilter = {}): Promise<Record<string, unknown>[]> {
   const t = schema.tjTrades;
-  const where = [];
+  // Trades in Recently deleted are never exported.
+  const where: SQL[] = [isNull(t.deletedAt)];
   if (filter.assetClass) where.push(eq(t.assetClass, filter.assetClass));
   if (filter.accountId) where.push(eq(t.accountId, filter.accountId));
   if (filter.from) where.push(gte(t.tradeDate, filter.from));
@@ -84,7 +88,7 @@ export async function exportTrades(filter: ExportFilter = {}): Promise<Record<st
     .innerJoin(schema.tjInstruments, eq(schema.tjInstruments.id, t.instrumentId))
     .leftJoin(schema.tjForexDetails, eq(schema.tjForexDetails.tradeId, t.id))
     .leftJoin(schema.tjCryptoDetails, eq(schema.tjCryptoDetails.tradeId, t.id))
-    .where(where.length ? and(...where) : undefined)
+    .where(and(...where))
     .orderBy(asc(t.tradeDate), asc(t.openedAt));
 
   // Strategy and mistake names, joined per trade ("; "-separated).
@@ -183,14 +187,19 @@ export async function exportTransactions(): Promise<Record<string, unknown>[]> {
 
 /** Identifies a Journal backup file; bump the version whenever its shape changes. */
 export const BACKUP_FORMAT = "journal-backup";
-/** 3: trades carry entryModels, analysisTimeframes, confluences and sizeInput (older backups restore without them). */
-export const BACKUP_VERSION = 3;
+/**
+ * 4: adds the media manifest (id, storage key, mime, size, sha256 of the stored bytes) and trades' deletedAt.
+ * 3: trades carry entryModels, analysisTimeframes, confluences and sizeInput (older backups restore without them).
+ * 1–2: older shapes, still restored (see restore.ts).
+ */
+export const BACKUP_VERSION = 4;
 
 /**
  * Every table a backup carries, in an order where each table comes after the
  * tables it references (the order restore inserts them in). Owner secrets,
- * sessions, access attempts, shares and the activity log are never included.
- * `media` holds image metadata (the files themselves stay in storage).
+ * sessions, trusted devices, access attempts, shares and the activity log are
+ * never included. `media` holds image metadata; the bytes are in the separate
+ * media archive (buildMediaArchiveStream).
  */
 export const BACKUP_TABLES = {
   media: schema.media,
@@ -219,6 +228,10 @@ export const BACKUP_TABLES = {
 
 export type BackupTableName = keyof typeof BACKUP_TABLES;
 
+/** Tables whose rows belong to one trade (they follow the trade in exports and restores). */
+export const TRADE_CHILD_TABLES = ["tjForexDetails", "tjCryptoDetails", "tjTradeExecutions", "tjTradeMedia", "tjTradeStrategies", "tjTradeTags"] as const satisfies readonly BackupTableName[];
+export type TradeChildTable = (typeof TRADE_CHILD_TABLES)[number];
+
 export const BACKUP_TABLE_LABELS: Record<BackupTableName, string> = {
   media: "Image records",
   tjPropFirms: "Prop firms",
@@ -244,20 +257,131 @@ export const BACKUP_TABLE_LABELS: Record<BackupTableName, string> = {
   tjSettings: "Settings",
 };
 
-export async function exportFullBackup(): Promise<Record<string, unknown[]>> {
+export type BackupOptions = {
+  /** Include trades in Recently deleted (with their deletedAt). Off by default. */
+  includeDeleted?: boolean;
+};
+
+export async function exportFullBackup(options: BackupOptions = {}): Promise<Record<string, unknown[]>> {
+  const deleted = options.includeDeleted
+    ? []
+    : (await db().select({ id: schema.tjTrades.id }).from(schema.tjTrades).where(isNotNull(schema.tjTrades.deletedAt))).map((r) => r.id);
   const out: Record<string, unknown[]> = {};
-  for (const [name, table] of Object.entries(BACKUP_TABLES)) {
-    const rows = await db().select().from(table as never);
+  for (const [name, table] of Object.entries(BACKUP_TABLES) as [BackupTableName, PgTable][]) {
+    let where: SQL | undefined;
+    if (deleted.length && name === "tjTrades") where = isNull(schema.tjTrades.deletedAt);
+    else if (deleted.length && (TRADE_CHILD_TABLES as readonly string[]).includes(name)) {
+      where = notInArray((BACKUP_TABLES[name as TradeChildTable] as typeof schema.tjTradeTags).tradeId, deleted);
+    }
+    const rows = await db().select().from(table).where(where);
     out[name] = rows.map((r: Record<string, unknown>) => serializeDates(r));
   }
   return out;
 }
 
-export type BackupDocument = { format: typeof BACKUP_FORMAT; version: number; exportedAt: string; tables: Record<string, unknown[]> };
+/** One image in the backup's media manifest. */
+export type MediaManifestEntry = {
+  id: string;
+  storageKey: string;
+  mimeType: string;
+  sizeBytes: number;
+  /** SHA-256 (hex) of the stored bytes; null when the file couldn't be read when the backup was made. */
+  sha256: string | null;
+};
+
+export type BackupDocument = {
+  format: typeof BACKUP_FORMAT;
+  version: number;
+  exportedAt: string;
+  /** Whether trades in Recently deleted were included. */
+  includesDeleted: boolean;
+  tables: Record<string, unknown[]>;
+  /** Every image record, with the hash of its stored file (the bytes themselves are in the media archive). */
+  mediaManifest: MediaManifestEntry[];
+};
+
+export function sha256Hex(bytes: Uint8Array): string {
+  return createHash("sha256").update(bytes).digest("hex");
+}
+
+/** Reads each image from storage (one at a time) to record its hash. */
+export async function buildMediaManifest(rows: { id: string; storageKey: string; mimeType: string; sizeBytes: number }[]): Promise<MediaManifestEntry[]> {
+  const out: MediaManifestEntry[] = [];
+  const store = storage();
+  for (const m of rows) {
+    const bytes = await store.get(m.storageKey).catch(() => null);
+    out.push({ id: m.id, storageKey: m.storageKey, mimeType: m.mimeType, sizeBytes: m.sizeBytes, sha256: bytes ? sha256Hex(bytes) : null });
+  }
+  return out;
+}
 
 /** The complete, restorable backup document. */
-export async function buildBackup(): Promise<BackupDocument> {
-  return { format: BACKUP_FORMAT, version: BACKUP_VERSION, exportedAt: new Date().toISOString(), tables: await exportFullBackup() };
+export async function buildBackup(options: BackupOptions = {}): Promise<BackupDocument> {
+  const tables = await exportFullBackup(options);
+  const mediaRows = (tables.media ?? []) as { id: string; storageKey: string; mimeType: string; sizeBytes: number }[];
+  return {
+    format: BACKUP_FORMAT,
+    version: BACKUP_VERSION,
+    exportedAt: new Date().toISOString(),
+    includesDeleted: !!options.includeDeleted,
+    tables,
+    mediaManifest: await buildMediaManifest(mediaRows),
+  };
+}
+
+/* ------------------------------ Media archive ----------------------------- */
+
+export const MEDIA_ARCHIVE_FORMAT = "journal-media-archive";
+export const MEDIA_ARCHIVE_VERSION = 1;
+
+export type MediaArchiveItem = { id: string; mime: string; sha256: string; base64: string };
+
+/**
+ * The image files themselves, as one JSON document streamed item by item
+ * (never the whole archive in memory):
+ *
+ *   {"format":"journal-media-archive","version":1,"exportedAt":"…","items":[
+ *   {"id":"…","mime":"image/webp","sha256":"…","base64":"…"},
+ *   …
+ *   ],"missing":["<id of a record whose file couldn't be read>"]}
+ *
+ * Each item sits on its own line, so restoring can read it line by line too.
+ */
+export function buildMediaArchiveStream(): ReadableStream<Uint8Array> {
+  const enc = new TextEncoder();
+  let rows: { id: string; storageKey: string; mimeType: string }[] | null = null;
+  let index = 0;
+  let wrote = 0;
+  const missing: string[] = [];
+  return new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      try {
+        if (rows === null) {
+          rows = await db().select({ id: schema.media.id, storageKey: schema.media.storageKey, mimeType: schema.media.mimeType }).from(schema.media).orderBy(asc(schema.media.createdAt), asc(schema.media.id));
+          const header = JSON.stringify({ format: MEDIA_ARCHIVE_FORMAT, version: MEDIA_ARCHIVE_VERSION, exportedAt: new Date().toISOString() });
+          controller.enqueue(enc.encode(`${header.slice(0, -1)},"items":[\n`));
+          return;
+        }
+        while (index < rows.length) {
+          const m = rows[index++];
+          const bytes = await storage()
+            .get(m.storageKey)
+            .catch(() => null);
+          if (!bytes) {
+            missing.push(m.id);
+            continue;
+          }
+          const item: MediaArchiveItem = { id: m.id, mime: m.mimeType, sha256: sha256Hex(bytes), base64: Buffer.from(bytes).toString("base64") };
+          controller.enqueue(enc.encode(`${wrote++ ? ",\n" : ""}${JSON.stringify(item)}`));
+          return;
+        }
+        controller.enqueue(enc.encode(`${wrote ? "\n" : ""}],"missing":${JSON.stringify(missing)}}\n`));
+        controller.close();
+      } catch (err) {
+        controller.error(err);
+      }
+    },
+  });
 }
 
 function serializeDates(row: Record<string, unknown>): Record<string, unknown> {

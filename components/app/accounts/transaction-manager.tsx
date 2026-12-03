@@ -108,12 +108,12 @@ export function TransactionManager({
           <table className="w-full min-w-[800px] border-collapse text-left text-sm">
             <thead>
               <tr className="border-y border-ink">
-                <th className="label py-2.5 pr-4 font-semibold">Date</th>
-                <th className="label py-2.5 pr-4 font-semibold">Kind</th>
-                <th className="label py-2.5 pr-4 font-semibold">Firm / account</th>
-                <th className="label py-2.5 pr-4 text-right font-semibold">Amount</th>
-                <th className="label py-2.5 pr-4 font-semibold">Notes</th>
-                <th className="w-10 py-2.5" />
+                <th scope="col" className="label py-2.5 pr-4 font-semibold">Date</th>
+                <th scope="col" className="label py-2.5 pr-4 font-semibold">Kind</th>
+                <th scope="col" className="label py-2.5 pr-4 font-semibold">Firm / account</th>
+                <th scope="col" className="label py-2.5 pr-4 text-right font-semibold">Amount</th>
+                <th scope="col" className="label py-2.5 pr-4 font-semibold">Notes</th>
+                <th scope="col" className="w-10 py-2.5" />
               </tr>
             </thead>
             <tbody>
@@ -206,12 +206,12 @@ function SummaryPanel({ summary }: { summary: EconomicsSummary }) {
         <table className="w-full min-w-[700px] border-collapse text-left text-sm">
           <thead>
             <tr className="border-b border-rule-soft">
-              <th className="label py-2 pr-4 font-semibold">Currency</th>
-              <th className="label py-2 pr-4 text-right font-semibold">Costs</th>
-              <th className="label py-2 pr-4 text-right font-semibold">Cash in</th>
-              <th className="label py-2 pr-4 text-right font-semibold">Net cash flow</th>
-              <th className="label py-2 pr-4 text-right font-semibold">ROI</th>
-              <th className="label py-2 pr-4 text-right font-semibold">Payouts pending</th>
+              <th scope="col" className="label py-2 pr-4 font-semibold">Currency</th>
+              <th scope="col" className="label py-2 pr-4 text-right font-semibold">Costs</th>
+              <th scope="col" className="label py-2 pr-4 text-right font-semibold">Cash in</th>
+              <th scope="col" className="label py-2 pr-4 text-right font-semibold">Net cash flow</th>
+              <th scope="col" className="label py-2 pr-4 text-right font-semibold">ROI</th>
+              <th scope="col" className="label py-2 pr-4 text-right font-semibold">Payouts pending</th>
             </tr>
           </thead>
           <tbody>
