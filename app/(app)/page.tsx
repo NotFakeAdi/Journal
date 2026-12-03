@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { Suspense } from "react";
 import { formatMoney } from "@/components/ui/format";
+import { CountUpFigure } from "@/components/motion/count-up-figure";
 import { Section } from "@/components/ui/section";
 import { Bone, PanelSkeleton, StatStripSkeleton } from "@/components/ui/skeletons";
 import { Stat, StatStrip } from "@/components/ui/stat";
@@ -81,7 +82,7 @@ async function Content() {
   );
 
   return (
-    <div className="space-y-10">
+    <div className="motion-list space-y-10">
       <div className="flex flex-wrap gap-2">
         <Link href="/forex/trades/new" className="border border-ink bg-ink px-3 py-1.5 text-sm text-paper hover:bg-ink-2">
           New Forex trade
@@ -274,7 +275,7 @@ function last90Days<T extends { at: string }>(points: T[]): T[] {
 
 function GlanceCard({ label, dashboard, open }: { label: string; dashboard: DivisionDashboard; open: number }) {
   return (
-    <div className="border border-rule-soft p-4">
+    <div className="lift border border-rule-soft p-4">
       <div className="mb-3 flex items-baseline justify-between gap-3">
         <p className="label text-muted">{label}</p>
         {open ? <p className="meta text-ink">{open} open now</p> : null}
@@ -283,22 +284,22 @@ function GlanceCard({ label, dashboard, open }: { label: string; dashboard: Divi
         <div>
           <p className="meta">Today</p>
           <p className="mt-1 font-mono tabular text-ink">
-            {dashboard.todayR.trades} closed · {dashboard.todayR.total ?? "—"}R
+            {dashboard.todayR.trades} closed · {dashboard.todayR.total === null ? "—R" : <CountUpFigure value={dashboard.todayR.total} kind="r" signed />}
           </p>
           {dashboard.today.map((t) => (
             <p key={t.currency} className={`font-mono tabular ${t.summary.net >= 0 ? "text-success" : "text-danger"}`}>
-              {formatMoney(t.summary.net)} {t.currency} · {t.summary.winRate ?? "—"}% win
+              <CountUpFigure value={t.summary.net} kind="money" signed /> {t.currency} · {t.summary.winRate ?? "—"}% win
             </p>
           ))}
         </div>
         <div>
           <p className="meta">This week</p>
           <p className="mt-1 font-mono tabular text-ink">
-            {dashboard.thisWeekR.trades} closed · {dashboard.thisWeekR.total ?? "—"}R
+            {dashboard.thisWeekR.trades} closed · {dashboard.thisWeekR.total === null ? "—R" : <CountUpFigure value={dashboard.thisWeekR.total} kind="r" signed />}
           </p>
           {dashboard.thisWeek.map((t) => (
             <p key={t.currency} className={`font-mono tabular ${t.summary.net >= 0 ? "text-success" : "text-danger"}`}>
-              {formatMoney(t.summary.net)} {t.currency} · {t.summary.winRate ?? "—"}% win
+              <CountUpFigure value={t.summary.net} kind="money" signed /> {t.currency} · {t.summary.winRate ?? "—"}% win
             </p>
           ))}
         </div>
@@ -337,7 +338,7 @@ function DivisionCard({
             <div key={s.currency} className="flex items-center justify-between text-sm">
               <span className="meta">{s.currency}</span>
               <span className={`font-mono tabular ${s.value.net >= 0 ? "text-success" : "text-danger"}`}>
-                {formatMoney(s.value.net)} {s.currency} · {s.value.winRate ?? "—"}% win
+                <CountUpFigure value={s.value.net} kind="money" signed /> {s.currency} · {s.value.winRate ?? "—"}% win
               </span>
             </div>
           ))}
@@ -367,7 +368,7 @@ function OpenPositionsTable({ positions }: { positions: OpenPosition[] }) {
             <th scope="col" className="label py-2 font-normal text-muted">Account</th>
           </tr>
         </thead>
-        <tbody>
+        <tbody className="motion-rows">
           {positions.map((p) => {
             const coins = p.assetClass === "crypto" && p.quantityUnit === "coins" && p.contractSize !== null && p.contractSize !== 1;
             const size =

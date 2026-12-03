@@ -36,7 +36,7 @@ export async function CalendarPageBody({ assetClass, searchParams, basePath }: {
   };
 
   return (
-    <div className="space-y-6">
+    <div className="motion-list space-y-6">
       <JournalFilterBar
         action={basePath}
         options={options}
@@ -96,7 +96,7 @@ export async function CalendarPageBody({ assetClass, searchParams, basePath }: {
               </th>
             </tr>
           </thead>
-          <tbody>
+          <tbody className="motion-rows">
             {calendar.weeks.map((week) => (
               <tr key={week.days[0].date} className="border-b border-rule-soft align-top">
                 {week.days.map((day) => (

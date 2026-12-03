@@ -325,7 +325,7 @@ export function DailyEditor({ assetClass, date, data, media, today }: { assetCla
   );
 
   return (
-    <div className="space-y-8">
+    <div className="motion-list space-y-8">
       <FocusModeStatus>{statusNode}</FocusModeStatus>
       {!focusMode.active ? (
         <div className="space-y-2 border-b border-rule-soft pb-4">

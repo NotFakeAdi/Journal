@@ -45,8 +45,8 @@ export function EquityCurve({ points, currency, title }: { points: CurvePoint[];
           {points.length} closed trades, running from {formatMoney(points[0].cumulative, currency)} to {formatMoney(last.cumulative, currency)}.
         </desc>
         <line x1={padX} y1={zeroY} x2={width - padX} y2={zeroY} stroke="var(--rule-soft)" strokeWidth={1} />
-        <path d={areaPath} fill={positive ? "var(--success)" : "var(--danger)"} opacity={0.08} stroke="none" />
-        <path d={linePath} fill="none" stroke={positive ? "var(--success)" : "var(--danger)"} strokeWidth={2} strokeLinejoin="round" strokeLinecap="round" />
+        <path d={areaPath} className="journal-fill-in" fill={positive ? "var(--success)" : "var(--danger)"} opacity={0.08} stroke="none" />
+        <path d={linePath} pathLength={1} className="journal-draw" fill="none" stroke={positive ? "var(--success)" : "var(--danger)"} strokeWidth={2} strokeLinejoin="round" strokeLinecap="round" />
         <circle cx={x(points.length - 1)} cy={y(last.cumulative)} r={3.5} fill={positive ? "var(--success)" : "var(--danger)"} />
       </svg>
       <figcaption className="meta mt-2 flex justify-between text-muted">

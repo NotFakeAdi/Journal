@@ -253,7 +253,7 @@ export function ReviewWorkspace({
   );
 
   return (
-    <div className="space-y-8">
+    <div className="motion-list space-y-8">
       <FocusModeStatus>{saveLine}</FocusModeStatus>
       {!focusMode.active ? (
         <>

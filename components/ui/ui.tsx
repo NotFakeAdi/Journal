@@ -28,7 +28,7 @@ type ButtonVariant = "primary" | "secondary" | "ghost" | "danger" | "link";
 type ButtonSize = "sm" | "md";
 
 const buttonBase =
-  "inline-flex items-center justify-center gap-2 whitespace-nowrap font-sans font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-45 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent";
+  "inline-flex items-center justify-center gap-2 whitespace-nowrap font-sans font-medium transition-[color,background-color,border-color,transform] duration-150 active:scale-[0.97] disabled:active:scale-100 disabled:cursor-not-allowed disabled:opacity-45 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent";
 const buttonVariants: Record<ButtonVariant, string> = {
   primary: "bg-ink text-paper hover:bg-ink-2 border border-ink",
   secondary: "border border-ink bg-transparent text-ink hover:bg-ink hover:text-paper",
@@ -229,7 +229,7 @@ export function Panel({
   className?: string;
 }) {
   return (
-    <section className={cx("border border-rule-soft bg-paper", className)}>
+    <section className={cx("lift border border-rule-soft bg-paper", className)}>
       {title || actions ? (
         <div className="flex items-start justify-between gap-4 border-b border-rule-soft px-5 py-3.5">
           <div>

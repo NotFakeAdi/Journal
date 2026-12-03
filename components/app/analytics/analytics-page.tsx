@@ -66,7 +66,7 @@ export async function AnalyticsPageBody({ assetClass, searchParams, basePath }: 
   const [report, options] = await Promise.all([loadAnalytics(assetClass, filter), loadFilterOptions(assetClass)]);
 
   return (
-    <div className="space-y-8">
+    <div className="motion-list space-y-8">
       <JournalFilterBar action={basePath} options={options} values={filter} showDirection showStrategy showInstrument={assetClass === "crypto"} showContext />
 
       {report.tradesConsidered === 0 ? (
@@ -308,7 +308,7 @@ export async function UnifiedAnalyticsPageBody({ searchParams, basePath }: { sea
   const label = assetClass === "all" ? "Forex & Crypto" : ASSET_CLASS_LABELS[assetClass];
 
   return (
-    <div className="space-y-8">
+    <div className="motion-list space-y-8">
       <UnifiedFilterBar action={basePath} options={options} values={searchParams} eligibleTrades={eligibleTrades} />
 
       <p className="meta text-muted">

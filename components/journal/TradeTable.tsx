@@ -35,7 +35,7 @@ export function TradeTable({
             <th scope="col" className="p-2.5 text-right">R</th>
           </tr>
         </thead>
-        <tbody>
+        <tbody className="motion-rows">
           {trades.map((t) => (
             <tr key={t.id} className="border-b border-rule-soft last:border-b-0 hover:bg-paper-2/40">
               <td className="meta tabular whitespace-nowrap p-2.5 normal-case tracking-normal text-muted">{formatDateKey(t.tradeDate)}</td>

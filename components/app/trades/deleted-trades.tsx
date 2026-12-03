@@ -111,7 +111,7 @@ export function DeletedTradesList({ rows }: { rows: DeletedTradeItem[] }) {
               </th>
             </tr>
           </thead>
-          <tbody>
+          <tbody className="motion-rows">
             {rows.map((t) => (
               <tr key={t.id} className="border-b border-rule-soft align-middle">
                 <td className="py-2.5 tabular">{t.tradeDate}</td>

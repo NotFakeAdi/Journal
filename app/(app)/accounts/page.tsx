@@ -96,7 +96,7 @@ async function Accounts({ searchParams }: { searchParams: PageProps<"/accounts">
                 <th scope="col" className="label py-2.5 pr-4 text-right font-semibold">Profit factor</th>
               </tr>
             </thead>
-            <tbody>
+            <tbody className="motion-rows">
               {accounts.map((a) => (
                 <tr key={a.id} className="border-b border-rule-soft align-top hover:bg-paper-2">
                   <th scope="row" className="py-3 pr-4 font-normal">

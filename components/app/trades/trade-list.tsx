@@ -110,7 +110,7 @@ export function TradeList({
               </th>
             </tr>
           </thead>
-          <tbody>
+          <tbody className="motion-rows">
             {result.items.map((t) => {
               const open = expanded.has(t.id);
               const l = labels[t.id];

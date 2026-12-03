@@ -1,28 +1,30 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { isMotionReduced, MOTION_EVENT, readMotionPreference } from "@/lib/ui/motion-preference";
 
-function readPreference(): boolean {
-  return typeof window !== "undefined" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+function readReduced(): boolean {
+  if (typeof window === "undefined") return false;
+  return isMotionReduced(readMotionPreference(), window.matchMedia("(prefers-reduced-motion: reduce)").matches);
 }
 
 /**
- * Tracks `prefers-reduced-motion`. CSS already disables animation/transition
- * durations globally (see app/globals.css), so most components need nothing
- * more; this hook is for the handful of cases that branch in JS — skipping a
- * `motion` layout animation, or rendering a static final frame instead of
- * animating to it (CountUp, WaveBars). The initial value comes from a lazy
- * `useState` initializer (correct as soon as this runs on the client,
- * `false` during SSR) rather than being set from inside the effect below —
- * the effect only subscribes to later changes.
+ * Whether motion should be reduced right now: the owner's Motion setting (Settings → Appearance;
+ * <html data-motion>) combined with the OS prefers-reduced-motion. CSS applies the same rule
+ * globally (app/globals.css), so most components need nothing more; this hook is for the few
+ * that branch in JS (CountUp, WaveBars, motion layout animations). `false` during SSR.
  */
 export function useReducedMotion(): boolean {
-  const [reduced, setReduced] = useState(readPreference);
+  const [reduced, setReduced] = useState(readReduced);
   useEffect(() => {
     const query = window.matchMedia("(prefers-reduced-motion: reduce)");
-    const onChange = (e: MediaQueryListEvent) => setReduced(e.matches);
-    query.addEventListener("change", onChange);
-    return () => query.removeEventListener("change", onChange);
+    const update = () => setReduced(readReduced());
+    query.addEventListener("change", update);
+    window.addEventListener(MOTION_EVENT, update);
+    return () => {
+      query.removeEventListener("change", update);
+      window.removeEventListener(MOTION_EVENT, update);
+    };
   }, []);
   return reduced;
 }

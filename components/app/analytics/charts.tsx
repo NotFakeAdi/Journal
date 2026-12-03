@@ -29,8 +29,8 @@ export function EquityCurveChart({ points, currency }: { points: { at: string; n
     <figure className="m-0">
       <svg viewBox={`0 0 ${width} ${height}`} preserveAspectRatio="none" className="block h-44 w-full overflow-visible" aria-hidden>
         <line x1={0} x2={width} y1={zeroY} y2={zeroY} className="stroke-rule-soft" strokeWidth={1} vectorEffect="non-scaling-stroke" />
-        <path d={area} className={up ? "fill-success" : "fill-danger"} fillOpacity={0.08} />
-        <path d={line} fill="none" className={up ? "stroke-success" : "stroke-danger"} strokeWidth={1.75} strokeLinejoin="round" strokeLinecap="round" vectorEffect="non-scaling-stroke" />
+        <path d={area} className={`journal-fill-in ${up ? "fill-success" : "fill-danger"}`} fillOpacity={0.08} />
+        <path d={line} pathLength={1} fill="none" className={`journal-draw ${up ? "stroke-success" : "stroke-danger"}`} strokeWidth={1.75} strokeLinejoin="round" strokeLinecap="round" vectorEffect="non-scaling-stroke" />
         <circle cx={x(n - 1)} cy={y(last.cumulative)} r={3.5} className={up ? "fill-success" : "fill-danger"} />
       </svg>
       <p className="meta mt-2">

@@ -4,6 +4,7 @@ import { Suspense } from "react";
 import { db, schema } from "@/db";
 import { FxRatesManager } from "@/components/app/settings/fx-rates-manager";
 import { SettingsForm } from "@/components/app/settings/settings-form";
+import { MotionSetting } from "@/components/app/settings/motion-setting";
 import { Section } from "@/components/ui/section";
 import { Bone } from "@/components/ui/skeletons";
 import { PageHeader } from "@/components/ui/ui";
@@ -29,6 +30,9 @@ async function Content() {
 
   return (
     <div className="space-y-10">
+      <Section title="Appearance" description="How much Journal animates: page transitions, counting numbers, charts drawing in, and hover and press feedback.">
+        <MotionSetting />
+      </Section>
       <Section title="Journal settings">
         <SettingsForm settings={settings} />
       </Section>
